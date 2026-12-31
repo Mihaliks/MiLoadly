@@ -48,6 +48,8 @@ struct MiLoadlyDeviceApp: Codable, Identifiable, Equatable {
     let version: String
     let build: String
     let profile_expiry: Double?
+    let expires_text: String?
+    let renew_soon: Bool?
     let days_left: Double?
     let left_text: String
     let next_refresh_text: String
@@ -59,7 +61,16 @@ struct MiLoadlyDeviceApp: Codable, Identifiable, Equatable {
     var id: String { bundle_id }
 }
 
+struct MiLoadlyPreflight: Codable, Equatable {
+    let trusted: Bool
+    let free: Bool
+    let slots: Int?
+    let ids: Int?
+    let hints: [String]
+}
+
 struct MiLoadlyDevice: Codable, Identifiable, Equatable {
+    let preflight: MiLoadlyPreflight?
     let udid: String
     let name: String
     let transport: String

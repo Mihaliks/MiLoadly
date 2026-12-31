@@ -10,6 +10,14 @@ private struct ReleaseInfo: Decodable, Identifiable {
     let sha256: String
     let release_url: String
     let mandatory: Bool?
+    let notes: String?
+    var summary: String {
+        let current = Bundle.main.object(forInfoDictionaryKey: "MiLoadlyReleaseVersion") as? String ?? "—"
+        let size = ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+        let details = notes.flatMap { $0.isEmpty ? nil : $0 } ??
+            String.localizedStringWithFormat(tr("Версия %@ будет загружена из официального релиза GitHub."), version)
+        return "\(current) → \(version) · \(size)\n\n" + details
+    }
     var required: Bool { mandatory ?? false }
     var id: String { version }
 }
@@ -19,7 +27,7 @@ private struct ReleaseInfo: Decodable, Identifiable {
     @Published fileprivate var failure = false
     @Published fileprivate var downloading = false
     private var checked = false
-    private let current = Bundle.main.object(forInfoDictionaryKey: "MiLoadlyReleaseVersion") as? String ?? "0.5.0-beta.5"
+    private let current = Bundle.main.object(forInfoDictionaryKey: "MiLoadlyReleaseVersion") as? String ?? "0.5.0-beta.6"
     private var helper: URL? { Bundle.main.resourceURL?.appendingPathComponent("backend/miloadly-updater") }
 
     private nonisolated static func run(helper: URL, args: [String]) throws -> Data {
@@ -70,7 +78,7 @@ private struct RequiredUpdateView: View {
                 .font(.largeTitle)
                 .foregroundStyle(.orange)
             Text(tr("Требуется обновление")).font(.title2).bold()
-            Text(String.localizedStringWithFormat(tr("Версия %@ будет загружена из официального релиза GitHub."), release.version))
+            Text(verbatim: release.summary)
                 .multilineTextAlignment(.center)
             Text(tr("Эта версия больше не поддерживается. Обновитесь, чтобы продолжить."))
                 .font(.callout)
@@ -109,7 +117,7 @@ struct ReleaseAwareView<Content: View>: View {
                     .onAppear { watcher.check() }
                     .alert(item: $watcher.offer) { release in
                         Alert(title: Text(tr("Доступно обновление")),
-                              message: Text(String.localizedStringWithFormat(tr("Версия %@ будет загружена из официального релиза GitHub."), release.version)),
+                              message: Text(verbatim: release.summary),
                               primaryButton: .default(Text(tr("Обновить"))) { watcher.install(release) },
                               secondaryButton: .cancel(Text(tr("Позже"))))
                     }

@@ -113,3 +113,16 @@
 "Эта версия больше не поддерживается. Обновитесь, чтобы продолжить." = "Cette version n’est plus prise en charge. Mettez à jour pour continuer.";
 "Выйти" = "Quitter";
 "Повторить" = "Réessayer";
+"Подключи iPhone по USB" = "Connectez l’iPhone en USB";
+"Разблокируй iPhone и нажми «Доверять»" = "Déverrouillez l’iPhone et touchez Se fier";
+"Включи режим разработчика в настройках iPhone" = "Activez le mode développeur sur l’iPhone";
+"Добавь Apple ID для подписи" = "Ajoutez un identifiant Apple pour signer";
+"Обнови лимиты Apple" = "Actualisez les limites Apple";
+"Нет новых App ID. Дождись сброса лимита" = "Aucun nouvel App ID. Attendez la réinitialisation";
+"Освободи место или выбери меньше новых приложений" = "Libérez une place ou choisissez moins de nouvelles apps";
+"Доступ подтверждён" = "Accès vérifié";
+"Мест" = "Places libres";
+"Подпись до 7 дней" = "Signature de 7 jours maximum";
+"Календарь продлений" = "Calendrier de renouvellement";
+"Продлить истекающие за 3 дня" = "Renouveler celles expirant sous 3 jours";
+"Проверить заново" = "Revérifier";

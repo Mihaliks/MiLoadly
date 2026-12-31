@@ -126,7 +126,18 @@ pub struct Pending {
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
+pub struct Preflight {
+    pub trusted: bool,
+    pub free: bool,
+    pub slots: Option<usize>,
+    pub ids: Option<usize>,
+    pub hints: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct Device {
+    pub preflight: Option<Preflight>,
     pub udid: String,
     pub name: String,
     pub transport: String,
@@ -152,6 +163,8 @@ pub struct DeviceApp {
     pub version: String,
     pub build: String,
     pub profile_expiry: Option<f64>,
+    pub expires_text: String,
+    pub renew_soon: bool,
     pub days_left: Option<f64>,
     pub left_text: String,
     pub next_refresh_text: String,
@@ -172,6 +185,8 @@ pub struct Release {
     pub release_url: String,
     #[serde(default)]
     pub mandatory: bool,
+    #[serde(default)]
+    pub notes: String,
 }
 
 pub fn expiry(days: Option<f64>, ru: crate::i18n::Lang) -> String {

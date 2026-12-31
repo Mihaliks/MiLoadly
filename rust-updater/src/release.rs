@@ -1,10 +1,14 @@
 use crate::{err, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::{
     blocking::{Client, Response},
     redirect::Policy,
     Url,
 };
+use ring::signature::{UnparsedPublicKey, ED25519};
 use semver::Version;
+
+const ED_KEY: &str = "SvAqpcItHCTMfC950dtSitk0jPUBgEF2uxV3cmhefPw=";
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -18,7 +22,7 @@ const RELEASES_API: &str = "https://api.github.com/repos/Mihaliks/MiLoadly/relea
 const RELEASES_PER_PAGE: usize = 50;
 const RELEASES_MAX_PAGES: usize = 4;
 const REPO: &str = "https://github.com/Mihaliks/MiLoadly";
-const POLICY_BASE: &str = "https://services.mihaliks.ru/api/v1/policy/miloadly";
+const POLICY_BASE: &str = "https://solutions.mihaliks.ru/api/v1/policy/miloadly";
 const META_MAX: u64 = 2 * 1024 * 1024;
 const CHECKSUM_MAX: u64 = 8192;
 const POLICY_MAX: u64 = 16 * 1024;
@@ -55,6 +59,9 @@ pub struct Offer {
     pub sha256: String,
     pub release_url: String,
     pub mandatory: bool,
+    pub notes: String,
+    #[serde(skip)]
+    signature: Vec<u8>,
     #[serde(skip)]
     download_url: String,
 }
@@ -115,10 +122,7 @@ fn is_mandatory(current: &Version, offer: &Offer, policy: &UpdatePolicy) -> bool
     let Ok(policy_version) = version(policy.version.trim()) else {
         return false;
     };
-    if !offered.build.is_empty()
-        || !policy_version.build.is_empty()
-        || offered != policy_version
-    {
+    if !offered.build.is_empty() || !policy_version.build.is_empty() || offered != policy_version {
         return false;
     }
     let minimum_text = policy.minimum.trim();
@@ -133,7 +137,11 @@ fn is_mandatory(current: &Version, offer: &Offer, policy: &UpdatePolicy) -> bool
     }
     current.cmp_precedence(&minimum).is_lt() && minimum.cmp_precedence(&offered).is_le()
 }
-fn apply_policy(offer: Option<Offer>, current: &Version, policy: Option<UpdatePolicy>) -> Option<Offer> {
+fn apply_policy(
+    offer: Option<Offer>,
+    current: &Version,
+    policy: Option<UpdatePolicy>,
+) -> Option<Offer> {
     offer.map(|mut offer| {
         if let Some(policy) = policy.as_ref() {
             offer.mandatory = is_mandatory(current, &offer, policy);
@@ -305,6 +313,8 @@ fn offer_from_release(
         sha256: digest,
         release_url: format!("{REPO}/releases/tag/{}", release.tag_name),
         mandatory: false,
+        notes: String::new(),
+        signature: Vec::new(),
         download_url: asset.browser_download_url.clone(),
     }))
 }
@@ -376,45 +386,144 @@ fn published_releases() -> Result<Vec<Release>> {
     Ok(releases)
 }
 
+fn sidecar(asset: &Asset) -> Result<Vec<u8>> {
+    let response = asset_client(Duration::from_secs(15))?
+        .get(&asset.browser_download_url)
+        .send()?
+        .error_for_status()?;
+    let data = bounded_bytes(response, CHECKSUM_MAX)?;
+    if data.len() as u64 != asset.size {
+        return Err(err("sidecar length mismatch"));
+    }
+    if let Some(raw) = &asset.digest {
+        if digest_string(raw).as_deref() != Some(&hex::encode(Sha256::digest(&data))) {
+            return Err(err("sidecar digest mismatch"));
+        }
+    }
+    Ok(data)
+}
+
+// Require the detached signature on the same release and for this architecture.
+// An unsigned preview should not obscure the most recent signed update.
+fn signed_offer(
+    releases: Vec<Release>,
+    current: &Version,
+    confirmed: Option<&Version>,
+    os: &str,
+    arch: &str,
+    mut fetch: impl FnMut(&Asset) -> Result<Vec<u8>>,
+) -> Result<Option<Offer>> {
+    let mut signatures = std::collections::BTreeMap::new();
+    let mut signed = Vec::new();
+    for release in releases {
+        let Some(v) = eligible_version(&release, current) else {
+            continue;
+        };
+        if confirmed.is_some_and(|expected| v != *expected) {
+            continue;
+        }
+        let Some(name) = asset_name(&v, os, arch) else {
+            continue;
+        };
+        let Some(sig) = checked_asset(&release, &format!("{name}.sig"), CHECKSUM_MAX)? else {
+            continue;
+        };
+        signatures.insert(release.tag_name.clone(), sig.clone());
+        signed.push(release);
+    }
+    let Some(mut offer) = select_offer(signed, current, confirmed, os, arch, &mut fetch)? else {
+        return Ok(None);
+    };
+    let raw = fetch(&signatures[&offer.tag])?;
+    offer.signature = STANDARD.decode(std::str::from_utf8(&raw)?.trim())?;
+    if offer.signature.len() != 64 {
+        return Err(err("invalid Ed25519 signature"));
+    }
+    Ok(Some(offer))
+}
+
 fn lookup(current: &Version, confirmed: Option<&Version>) -> Result<Option<Offer>> {
-    select_offer(
+    signed_offer(
         published_releases()?,
         current,
         confirmed,
         std::env::consts::OS,
         std::env::consts::ARCH,
-        |sidecar| {
-            let response = asset_client(Duration::from_secs(15))?
-                .get(&sidecar.browser_download_url)
-                .send()?
-                .error_for_status()?;
-            bounded_bytes(response, CHECKSUM_MAX)
-        },
+        sidecar,
     )
 }
 
-fn fetch_policy(os: &str, arch: &str) -> Option<UpdatePolicy> {
-    let url = policy_url(os, arch)?;
-    let client = Client::builder()
+#[derive(Deserialize)]
+struct Changes {
+    version: String,
+    #[serde(default)]
+    notes: String,
+    #[serde(default)]
+    sha256: String,
+    #[serde(default)]
+    signature: String,
+    bytes: u64,
+    #[serde(default)]
+    minimum: String,
+}
+fn fetch_metadata(url: &str) -> Option<Vec<u8>> {
+    let response = Client::builder()
         .user_agent("MiLoadly-Updater/1.0")
         .connect_timeout(Duration::from_secs(4))
         .timeout(Duration::from_secs(8))
         .redirect(Policy::none())
         .build()
+        .ok()?
+        .get(url)
+        .send()
+        .ok()?
+        .error_for_status()
         .ok()?;
-    let response = client.get(url).send().ok()?.error_for_status().ok()?;
-    let bytes = bounded_bytes(response, POLICY_MAX).ok()?;
-    parse_policy(&bytes)
+    bounded_bytes(response, POLICY_MAX).ok()
+}
+
+fn attach_changes(
+    mut offer: Offer,
+    changes: Option<Changes>,
+    policy: Option<UpdatePolicy>,
+    current: &Version,
+) -> Offer {
+    let Some(data) = changes.filter(|d| d.version == offer.version && d.bytes == offer.bytes)
+    else {
+        return offer;
+    };
+    offer.notes = data
+        .notes
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .take(500)
+        .collect();
+    // Never block a running client on a missing or different GitHub asset.
+    if data.sha256 == offer.sha256
+        && data.signature.trim() == STANDARD.encode(&offer.signature)
+        && policy.as_ref().is_some_and(|p| p.minimum == data.minimum)
+    {
+        return apply_policy(Some(offer), current, policy).unwrap();
+    }
+    offer
 }
 
 pub fn available(current: &Version) -> Result<Option<Offer>> {
-    let offer = lookup(current, None)?;
-    if offer.is_none() {
+    let Some(offer) = lookup(current, None)? else {
         return Ok(None);
-    }
-    // Policy outages or malformed responses leave the ordinary GitHub update behavior intact.
-    let policy = fetch_policy(std::env::consts::OS, std::env::consts::ARCH);
-    Ok(apply_policy(offer, current, policy))
+    };
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    let Some(url) = policy_url(os, arch) else {
+        return Ok(Some(offer));
+    };
+    let changes_url = format!("{}?from={current}", url.replace("/policy/", "/changes/"));
+    let (policy, changes) = std::thread::scope(|s| {
+        let policy = s.spawn(|| parse_policy(&fetch_metadata(&url)?));
+        let changes =
+            fetch_metadata(&changes_url).and_then(|b| serde_json::from_slice::<Changes>(&b).ok());
+        (policy.join().ok().flatten(), changes)
+    });
+    Ok(Some(attach_changes(offer, changes, policy, current)))
 }
 
 pub fn confirmed(current: &Version, offered: &Version) -> Result<Option<Offer>> {
@@ -441,7 +550,18 @@ pub fn download(offer: &Offer, destination: &Path) -> Result<()> {
         .open(destination)?;
     copy_verify(response, &mut f, offer.bytes, &offer.sha256)?;
     f.sync_all()?;
-    Ok(())
+    drop(f);
+    verify_signature(
+        &STANDARD.decode(ED_KEY)?,
+        &std::fs::read(destination)?,
+        &offer.signature,
+    )
+}
+
+fn verify_signature(key: &[u8], data: &[u8], signature: &[u8]) -> Result<()> {
+    UnparsedPublicKey::new(&ED25519, key)
+        .verify(data, signature)
+        .map_err(|_| err("archive Ed25519 signature mismatch"))
 }
 
 fn copy_verify(
@@ -740,19 +860,19 @@ mod tests {
     fn policy_urls_cover_supported_platforms() {
         assert_eq!(
             policy_url("macos", "aarch64").as_deref(),
-            Some("https://services.mihaliks.ru/api/v1/policy/miloadly/macos-arm64")
+            Some("https://solutions.mihaliks.ru/api/v1/policy/miloadly/macos-arm64")
         );
         assert_eq!(
             policy_url("macos", "x86_64").as_deref(),
-            Some("https://services.mihaliks.ru/api/v1/policy/miloadly/macos-x64")
+            Some("https://solutions.mihaliks.ru/api/v1/policy/miloadly/macos-x64")
         );
         assert_eq!(
             policy_url("windows", "x86_64").as_deref(),
-            Some("https://services.mihaliks.ru/api/v1/policy/miloadly/windows-x64")
+            Some("https://solutions.mihaliks.ru/api/v1/policy/miloadly/windows-x64")
         );
         assert_eq!(
             policy_url("linux", "x86_64").as_deref(),
-            Some("https://services.mihaliks.ru/api/v1/policy/miloadly/linux-x64")
+            Some("https://solutions.mihaliks.ru/api/v1/policy/miloadly/linux-x64")
         );
         assert!(policy_url("linux", "aarch64").is_none());
         assert!(policy_url("windows", "aarch64").is_none());
@@ -805,11 +925,7 @@ mod tests {
             &offer,
             &policy("0.5.0-beta.5", "0.5.0-beta.4")
         ));
-        assert!(!is_mandatory(
-            &current,
-            &offer,
-            &policy("0.5.0-beta.5", "")
-        ));
+        assert!(!is_mandatory(&current, &offer, &policy("0.5.0-beta.5", "")));
         assert!(is_mandatory(
             &current,
             &offer,
@@ -874,5 +990,78 @@ mod tests {
         let optional = apply_policy(Some(required), &current, Some(mismatched)).unwrap();
         assert!(!optional.mandatory);
         assert_eq!(optional.version, "0.5.0-beta.5");
+    }
+
+    #[test]
+    fn signatures_required_even_for_beta_and_catalog_must_agree() {
+        let current = version("0.5.0-beta.4").unwrap();
+        let unsigned = || mac_release("v0.5.0-beta.6");
+        assert!(signed_offer(
+            vec![unsigned()],
+            &current,
+            None,
+            "macos",
+            "aarch64",
+            |_| unreachable!()
+        )
+        .unwrap()
+        .is_none());
+        let mut release = mac_release("v0.5.0-beta.5");
+        let name = format!("{}.sig", release.assets[0].name);
+        release.assets.push(Asset {
+            browser_download_url: canonical_download(&release.tag_name, &name),
+            name,
+            size: 88,
+            digest: None,
+        });
+        let signature = STANDARD.encode([1u8; 64]);
+        let offer = signed_offer(
+            vec![unsigned(), release],
+            &current,
+            None,
+            "macos",
+            "aarch64",
+            |_| Ok(signature.as_bytes().to_vec()),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(offer.version, "0.5.0-beta.5");
+        let policy = UpdatePolicy {
+            version: offer.version.clone(),
+            minimum: offer.version.clone(),
+        };
+        let mut changes = Changes {
+            version: offer.version.clone(),
+            bytes: offer.bytes,
+            notes: "Changes".into(),
+            minimum: policy.minimum.clone(),
+            signature,
+            sha256: String::new(),
+        };
+        let optional = attach_changes(offer, Some(changes), Some(policy.clone()), &current);
+        assert!(!optional.mandatory);
+        changes = Changes {
+            version: optional.version.clone(),
+            bytes: optional.bytes,
+            notes: "Changes".into(),
+            minimum: policy.minimum.clone(),
+            signature: STANDARD.encode(&optional.signature),
+            sha256: optional.sha256.clone(),
+        };
+        let required = attach_changes(optional, Some(changes), Some(policy), &current);
+        assert!(required.mandatory);
+        assert_eq!(required.notes, "Changes");
+    }
+
+    #[test]
+    fn verifies_detached_signature_on_exact_archive_bytes() {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let pair = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+        let sig = pair.sign(b"fixture");
+        assert!(verify_signature(pair.public_key().as_ref(), b"fixture", sig.as_ref()).is_ok());
+        assert!(verify_signature(pair.public_key().as_ref(), b"changed", sig.as_ref()).is_err());
+        assert!(
+            verify_signature(&STANDARD.decode(ED_KEY).unwrap(), b"fixture", sig.as_ref()).is_err()
+        );
     }
 }

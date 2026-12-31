@@ -464,6 +464,11 @@ struct ContentView: View {
                     .disabled(client.selected.isEmpty || client.busy || (status.devices.count > 1 && client.selectedDevice == nil))
                 }
                 .padding(.top, 2)
+                if let device = status.devices.first(where: { $0.udid == client.selectedDevice }), let check = device.preflight {
+                    readiness(device, check)
+                } else if status.devices.isEmpty {
+                    Label(tr("Подключи iPhone по USB"), systemImage: "cable.connector").font(.caption)
+                }
             }
         }
         .dropDestination(for: URL.self) { urls, _ in
@@ -472,6 +477,43 @@ struct ContentView: View {
             client.addIPAs(files.map(\.path))
             return true
         }
+    }
+
+    private func readiness(_ device: MiLoadlyDevice, _ check: MiLoadlyPreflight) -> some View {
+        let messages = [
+            "connect": "Подключи iPhone по USB",
+            "trust": "Разблокируй iPhone и нажми «Доверять»",
+            "developer": "Включи режим разработчика в настройках iPhone",
+            "login": "Добавь Apple ID для подписи",
+            "refresh": "Обнови лимиты Apple",
+            "ids": "Нет новых App ID. Дождись сброса лимита",
+            "capacity": "Освободи место или выбери меньше новых приложений"
+        ]
+        let installed = Set(device.apps.map(\.bundle_id))
+        let need = client.selected.subtracting(installed).count
+        let capacity = check.slots.map { need > $0 } ?? false
+        let hints = check.hints + (capacity ? ["capacity"] : [])
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                if check.trusted {
+                    Label(tr("Доступ подтверждён"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                }
+                Spacer()
+                Button(tr("Проверить заново")) { client.load(refreshLimits: true) }
+                    .controlSize(.small).disabled(client.busy)
+            }
+            if check.free {
+                Text([check.slots.map { tr("Мест") + " " + String($0) },
+                      check.ids.map { "App ID " + String($0) },
+                      tr("Подпись до 7 дней")].compactMap { $0 }.joined(separator: " · "))
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(hints, id: \.self) { key in
+                if let message = messages[key] {
+                    Label(tr(message), systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                }
+            }
+        }.font(.caption).padding(10).modifier(Surface())
     }
 
     private func appRow(_ app: MiLoadlyWatchedApp) -> some View {
@@ -578,7 +620,15 @@ struct ContentView: View {
                         .help(tr("Установленные приложения"))
                 }
             }
-            if !device.apps.isEmpty { Divider() }
+            if !device.apps.isEmpty {
+                Divider()
+                Label(tr("Календарь продлений"), systemImage: "calendar").font(.caption.bold())
+                let due = device.apps.filter { $0.renew_soon == true }
+                if device.online, device.verified == true, !due.isEmpty {
+                    Button(tr("Продлить истекающие за 3 дня") + " (\(due.count))") { client.renewSoon(device) }
+                        .controlSize(.small).disabled(client.busy || client.status?.login_needed == true)
+                }
+            }
             if device.apps.isEmpty {
                 Text(tr(device.online ? "Нет sideload-приложений" : "Приложения появятся при подключении"))
                     .font(.system(size: 11.5)).foregroundStyle(.secondary)
@@ -593,10 +643,13 @@ struct ContentView: View {
                         Text(tr("с телефона")).font(.system(size: 10.5)).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if !app.left_text.isEmpty {
-                        Text(expiryText(app.days_left))
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(deviceDaysColor(app))
+                    VStack(alignment: .trailing, spacing: 1) {
+                        if let exp = app.profile_expiry, exp > 0 {
+                            Text(Date(timeIntervalSince1970: exp), format: .dateTime.day().month(.abbreviated).hour().minute())
+                                .font(.caption.monospacedDigit())
+                        }
+                        Text(app.days_left == nil ? "—" : expiryText(app.days_left))
+                            .font(.caption2).foregroundStyle(deviceDaysColor(app))
                     }
                 }
                 .help(appHelp(app))

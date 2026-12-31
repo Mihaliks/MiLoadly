@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0-beta.6
+
+- Show device readiness and actionable guidance before install on macOS, Windows and Linux.
+- Sort signatures by expiry. Renew just the selected device’s managed apps due within 72 hours, preserving their original IPA versions.
+- Show update notes and size. Require detached Ed25519 archive signatures for subsequent updates.
+- Consult Solutions for release policy. An update becomes mandatory only when its version, digest and signature match the published target.
+
 ## 0.5.0-beta.4
 
 - Localize explanations, popovers, settings and common status messages in both native frontends.

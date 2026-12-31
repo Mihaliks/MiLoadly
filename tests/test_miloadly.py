@@ -312,6 +312,31 @@ class MiLoadlyFlowTests(unittest.TestCase):
         self.assertNotEqual(first, now)
         self.assertEqual(now, hashlib.sha256(ipa.read_bytes()).hexdigest())
 
+    def test_calendar_refreshes_only_due_originals_on_chosen_device(self):
+        make_ipa(self.apps / "Original.ipa", BID, "1.0", "1")
+        self.assertEqual(self.run_miloadly("install", BID).returncode, 0)
+        make_ipa(self.apps / "Update.ipa", BID, "2.0", "2")
+        self.run_miloadly("auto-update", "on")
+        self.run_miloadly("auto-renew", "off")
+        inventory = self.home / "fake_contents.json"
+        def report(days):
+            inventory.write_text(json.dumps({"apps": [{"bundle_id": SIGNED, "name": "MiDay",
+                "version": "1.0", "profile_expiry": time.time() + days * 86400}]}))
+        report(5)
+        self.assertNotEqual(self.run_miloadly("renew-soon", "--device", UDID).returncode, 0)
+        report(2)
+        self.assertNotEqual(self.run_miloadly("renew-soon", "--device", "offline").returncode, 0)
+        data = json.loads(self.run_miloadly("status", "--json", "--refresh").stdout)
+        device = data["devices"][0]
+        self.assertTrue(device["preflight"]["trusted"])
+        self.assertTrue(device["apps"][0]["renew_soon"])
+        self.assertTrue(device["apps"][0]["expires_text"])
+        result = self.run_miloadly("renew-soon", "--device", UDID)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.engine_calls()), 2)
+        self.assertEqual(self.state()["devices"][UDID]["apps"][BID]["version"], "1.0")
+        self.assertFalse(self.state()["auto_renew"])
+
     def test_renewal_refuses_modified_library_ipa(self):
         make_ipa(self.apps / "Original.ipa", BID, "1.0", "1")
         result = self.run_miloadly("install", BID)

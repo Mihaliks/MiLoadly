@@ -413,7 +413,9 @@ impl MiLoadly {
     }
 
     fn mandatory_update(&self) -> Option<&Release> {
-        self.update_offer.as_ref().filter(|release| release.mandatory)
+        self.update_offer
+            .as_ref()
+            .filter(|release| release.mandatory)
     }
 
     fn dismiss_update(&mut self) {
@@ -971,6 +973,78 @@ impl MiLoadly {
                     }
                 });
             });
+            if let Some(device) = status
+                .devices
+                .iter()
+                .find(|d| Some(&d.udid) == self.selected_device.as_ref())
+            {
+                if let Some(check) = &device.preflight {
+                    ui.horizontal_wrapped(|ui| {
+                        if check.trusted {
+                            ui.colored_label(
+                                p.good,
+                                self.t("Device access verified", "Доступ подтверждён"),
+                            );
+                        }
+                        if check.free {
+                            if let Some(slots) = check.slots {
+                                ui.label(format!("{} {slots}", self.t("Free slots", "Мест")));
+                            }
+                            if let Some(ids) = check.ids {
+                                ui.label(format!("App ID {ids}"));
+                            }
+                            ui.label(self.t("Signature up to 7 days", "Подпись до 7 дней"));
+                        }
+                        if ui
+                            .add_enabled(
+                                self.idle(),
+                                Button::new(self.t("Check again", "Проверить заново")),
+                            )
+                            .clicked()
+                        {
+                            self.refresh(ui.ctx(), true, false);
+                        }
+                    });
+                    let need = self
+                        .selected
+                        .iter()
+                        .filter(|id| !device.apps.iter().any(|a| &a.bundle_id == *id))
+                        .count();
+                    let capacity = check.slots.is_some_and(|slots| need > slots);
+                    for hint in check
+                        .hints
+                        .iter()
+                        .map(String::as_str)
+                        .chain(capacity.then_some("capacity"))
+                    {
+                        let text = match hint {
+                            "connect" => self.t("Connect iPhone via USB", "Подключи iPhone по USB"),
+                            "trust" => self.t(
+                                "Unlock iPhone and tap Trust",
+                                "Разблокируй iPhone и нажми «Доверять»",
+                            ),
+                            "developer" => self.t(
+                                "Enable Developer Mode in iPhone settings",
+                                "Включи режим разработчика в настройках iPhone",
+                            ),
+                            "login" => {
+                                self.t("Add an Apple ID for signing", "Добавь Apple ID для подписи")
+                            }
+                            "refresh" => self.t("Refresh Apple limits", "Обнови лимиты Apple"),
+                            "ids" => self.t(
+                                "No new App IDs. Wait for the limit to reset",
+                                "Нет новых App ID. Дождись сброса лимита",
+                            ),
+                            "capacity" => self.t(
+                                "Free a slot or select fewer new apps",
+                                "Освободи место или выбери меньше новых приложений",
+                            ),
+                            _ => continue,
+                        };
+                        ui.colored_label(p.warn, text);
+                    }
+                }
+            }
             if status.devices.is_empty() {
                 ui.label(
                     RichText::new(self.t(
@@ -1236,6 +1310,32 @@ impl MiLoadly {
                     .color(p.soft),
                 );
             }
+            if !device.apps.is_empty() {
+                ui.strong(self.t("Renewal calendar", "Календарь продлений"));
+                let due = device.apps.iter().filter(|a| a.renew_soon).count();
+                if due > 0 && device.online && device.verified == Some(true) {
+                    let text = format!(
+                        "{} ({due})",
+                        self.t(
+                            "Renew apps due within 3 days",
+                            "Продлить истекающие за 3 дня"
+                        )
+                    );
+                    if ui
+                        .add_enabled(
+                            self.idle() && self.status.as_ref().is_some_and(|s| !s.login_needed),
+                            Button::new(text),
+                        )
+                        .clicked()
+                    {
+                        self.action(
+                            ui.ctx(),
+                            backend::words(&["renew-soon", "--device", &device.udid]),
+                            self.t("Renewing signatures…", "Продление подписей…").into(),
+                        );
+                    }
+                }
+            }
             for app in &device.apps {
                 ui.separator();
                 ui.horizontal(|ui| {
@@ -1254,9 +1354,12 @@ impl MiLoadly {
                             .on_hover_text(&app.name);
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(format!("{} · {}", app.version, app.bundle_id))
-                                        .size(11.0)
-                                        .color(p.soft),
+                                    RichText::new(format!(
+                                        "{} · {}",
+                                        app.version, app.expires_text
+                                    ))
+                                    .size(11.0)
+                                    .color(p.soft),
                                 )
                                 .truncate(),
                             );
@@ -1479,6 +1582,7 @@ impl MiLoadly {
                 .size(11.5)
                 .color(p.soft),
             );
+            if !release.notes.is_empty() {ui.label(&release.notes);}
             ui.label(self.t(
                 "This version is no longer supported. Update to continue.",
                 "Эта версия больше не поддерживается. Обновитесь, чтобы продолжить.",
@@ -1613,6 +1717,7 @@ impl MiLoadly {
                     ui.set_width(360.0); ui.heading(self.t("A new MiLoadly version is available", "Вышла новая версия MiLoadly"));
                     ui.add_space(3.0); ui.label(RichText::new(format!("{VERSION}  →  {}", release.version)).strong().size(20.0).color(p.accent));
                     ui.label(RichText::new(format!("{} · {:.1} MB", release.asset_name, release.bytes as f64 / 1_000_000.0)).size(11.5).color(p.soft));
+                    if !release.notes.is_empty() {ui.label(&release.notes);}
                     ui.label(self.t("MiLoadly will verify the downloaded GitHub release before replacing the current installation. The app closes and restarts only after the update has been prepared.", "MiLoadly проверит скачанный релиз GitHub перед заменой текущей установки. Приложение закроется и перезапустится только после подготовки обновления."));
                     ui.hyperlink_to(self.t("Release notes", "Описание релиза"), &release.release_url);
                     ui.add_space(8.0);
@@ -2092,6 +2197,7 @@ mod tests {
             sha256: "test".into(),
             release_url: "https://github.com/Mihaliks/MiLoadly/releases/tag/v0.5.0-beta.5".into(),
             mandatory,
+            notes: String::new(),
         }
     }
     #[test]
@@ -2104,7 +2210,9 @@ mod tests {
         assert!(gui.update_modal);
         assert!(gui.mandatory_update().is_some());
         let _ = gui.tx.send(Event::UpdateCheck(Ok(None)));
-        let _ = gui.tx.send(Event::UpdateApply(Err("download failed".into())));
+        let _ = gui
+            .tx
+            .send(Event::UpdateApply(Err("download failed".into())));
         let result = ctx.run(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(

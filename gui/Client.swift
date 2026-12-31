@@ -213,6 +213,11 @@ final class MiLoadlyClient: ObservableObject {
         perform(["install"] + target + ids)
     }
 
+    func renewSoon(_ device: MiLoadlyDevice) {
+        guard device.online, device.verified == true, !device.udid.isEmpty else { return }
+        perform(["renew-soon", "--device", device.udid])
+    }
+
     func renewNow() {
         perform(["renew"])
     }

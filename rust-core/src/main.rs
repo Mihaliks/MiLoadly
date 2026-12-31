@@ -1360,9 +1360,59 @@ fn adopt(c: &Config, s: &mut V, id: &str, bid: &str, i: &V, found_id: &str, t: f
     }
     Ok(())
 }
+fn due_soon(app: &V, t: f64) -> bool {
+    app["profile_expiry"]
+        .as_f64()
+        .is_some_and(|expiry| expiry > 0. && expiry - t <= 3. * DAY)
+}
+
+fn preflight(limits: &V, device: &V, online: bool, verified: bool, login: bool, t: f64) -> V {
+    let trusted = online && verified && device.is_object() && t - num(&device["at"]) < 90.;
+    let limits_ok = login
+        && limits["is_free"].is_boolean()
+        && txt(&limits["error"]).is_empty()
+        && t - num(&limits["fetched_at"]) <= 900.;
+    let free = limits_ok && flag(&limits["is_free"], false);
+    let slots = (trusted && free).then(|| 3usize.saturating_sub(arr(&device["apps"]).len()));
+    let ids = if free {
+        limits["app_ids"]["free"].as_u64()
+    } else {
+        None
+    };
+    let mut hints = vec![];
+    if !online {
+        hints.push("connect")
+    } else if !trusted {
+        hints.push("trust")
+    }
+    if trusted && device["developer_mode"] == false {
+        hints.push("developer")
+    }
+    if !login {
+        hints.push("login")
+    } else if !limits_ok {
+        hints.push("refresh")
+    }
+    if ids == Some(0) {
+        hints.push("ids")
+    }
+    json!({"trusted":trusted,"slots":slots,"ids":ids,"free":free,"hints":hints})
+}
+
 fn sync(c: &Config, s: &mut V, scope: Option<&str>, renew: bool) -> Result<V> {
+    sync_impl(c, s, scope, renew, false)
+}
+
+// Expiring-only renewal never installs pending updates or changes the global renewal policy.
+fn sync_impl(
+    c: &Config,
+    s: &mut V,
+    scope: Option<&str>,
+    renew: bool,
+    soon_only: bool,
+) -> Result<V> {
     let t = now();
-    let watched = scan(c)?;
+    let watched = if soon_only { Dict::new() } else { scan(c)? };
     let mut devices = c.devices();
     if let Some(id) = scope {
         devices.retain(|x| txt(&x["udid"]) == id)
@@ -1371,6 +1421,9 @@ fn sync(c: &Config, s: &mut V, scope: Option<&str>, renew: bool) -> Result<V> {
     let no_login = accounts.is_empty();
     if !no_login {
         refresh_usage(c, s, t, false)
+    }
+    if soon_only && (scope.is_none() || devices.len() != 1 || no_login) {
+        bail!("Connect one selected device and sign in first")
     }
     let mut installs = vec![];
     let mut refreshed = vec![];
@@ -1385,7 +1438,10 @@ fn sync(c: &Config, s: &mut V, scope: Option<&str>, renew: bool) -> Result<V> {
         s["devices"][id]["last_seen"] = json!(t);
         s["devices"][id]["last_transport"] = d["transport"].clone();
         let query = query_for(c, s, id, &watched);
-        let contents_ok = refresh_contents(c, s, id, false, t);
+        let contents_ok = refresh_contents(c, s, id, soon_only, t);
+        if soon_only && (!contents_ok || query.is_none()) {
+            bail!("Unlock the selected iPhone and confirm trust")
+        }
         if let Some(m) = &query {
             if !m.is_empty() || contents_ok {
                 reconcile(c, s, id, m, t)
@@ -1477,8 +1533,7 @@ fn sync(c: &Config, s: &mut V, scope: Option<&str>, renew: bool) -> Result<V> {
             for (bid, r) in entries(&s["devices"][id]["apps"]) {
                 if skip_renew.contains(&bid)
                     || !r["removed_at"].is_null()
-                    || num(&r["next_refresh"]) > t
-                    || num(&r["retry_after"]) > t
+                    || (!soon_only && (num(&r["next_refresh"]) > t || num(&r["retry_after"]) > t))
                 {
                     continue;
                 }
@@ -1487,6 +1542,17 @@ fn sync(c: &Config, s: &mut V, scope: Option<&str>, renew: bool) -> Result<V> {
                 };
                 if !matches_version(&ver, txt(&r["version"]), txt(&r["build"])) {
                     continue;
+                }
+                if soon_only {
+                    let profile = arr(&s["device_contents"][id]["apps"])
+                        .iter()
+                        .find(|app| {
+                            txt(&app["bundle_id"]) == found && app["profile_expiry"].is_number()
+                        })
+                        .unwrap_or(&r);
+                    if !due_soon(profile, t) {
+                        continue;
+                    }
                 }
                 let p = Path::new(txt(&r["library_ipa"]));
                 let Ok(mut i) = ipa_info(p) else { continue };
@@ -1592,7 +1658,26 @@ fn status(c: &Config, s: &V, watched: &Dict, live: &[V]) -> V {
         let verified = online.is_some()
             && num(&dev["verified_at"]) > num(&dev["last_probe_failed"])
             && t - num(&dev["verified_at"]) < 90.;
-        devices.push(json!({"udid":id,"name":name,"transport":tr,"transport_label":transport(tr),"online":online.is_some(),"verified":verified,"last_verified_at":dev["verified_at"],"model":txt(&ct["model"]),"system":txt(&ct["system"]),"developer_mode":ct["developer_mode"],"sideloaded_count":if ct.is_object(){json!(contents.len())}else{V::Null},"sideloaded_limit":if flag(&limits["is_free"],true){3}else{0},"profiles_count":ct["profiles_count"],"contents_at":ct["at"],"apps":appout}));
+        for app in &mut appout {
+            app["expires_text"] = json!(fmt_time(num(&app["profile_expiry"])));
+            app["renew_soon"] = json!(app["managed"] == true && due_soon(app, t));
+        }
+        appout.sort_by_key(|app| {
+            app["profile_expiry"]
+                .as_u64()
+                .or_else(|| app["profile_expiry"].as_f64().map(|x| x as u64))
+                .filter(|&x| x > 0)
+                .unwrap_or(u64::MAX)
+        });
+        let readiness = preflight(
+            &limits,
+            ct,
+            online.is_some(),
+            verified,
+            !accounts.is_empty(),
+            t,
+        );
+        devices.push(json!({"udid":id,"name":name,"preflight":readiness,"transport":tr,"transport_label":transport(tr),"online":online.is_some(),"verified":verified,"last_verified_at":dev["verified_at"],"model":txt(&ct["model"]),"system":txt(&ct["system"]),"developer_mode":ct["developer_mode"],"sideloaded_count":if ct.is_object(){json!(contents.len())}else{V::Null},"sideloaded_limit":if flag(&limits["is_free"],true){3}else{0},"profiles_count":ct["profiles_count"],"contents_at":ct["at"],"apps":appout}));
     }
     devices.sort_by_key(|d| !flag(&d["online"], false));
     let mut pend = json!({});
@@ -1942,7 +2027,7 @@ fn run_cli() -> Result<i32> {
     }
     if cmd == "--help" || cmd == "-h" {
         println!(
-            "miloadly [status --json --refresh | settings --json [--language system|ru|en|de|es|fr] [--renew-mode adaptive|daily|before_3_days|before_1_day] [--renew-hour 0..23|none] [--apps-dir PATH|--reset-apps-dir] | limits --json | add FILES... | install/approve APP [--device UDID] | pending | dismiss APP | renew [APP] | auto-renew on/off | auto-update on/off | switch EMAIL | login [-u EMAIL] | logout | setup | agent [--once] | run | apps ]"
+            "miloadly [status --json --refresh | settings --json [--language system|ru|en|de|es|fr] [--renew-mode adaptive|daily|before_3_days|before_1_day] [--renew-hour 0..23|none] [--apps-dir PATH|--reset-apps-dir] | limits --json | add FILES... | install/approve APP [--device UDID] | pending | dismiss APP | renew [APP] | renew-soon --device UDID | auto-renew on/off | auto-update on/off | switch EMAIL | login [-u EMAIL] | logout | setup | agent [--once] | run | apps ]"
         );
         return Ok(0);
     }
@@ -2155,6 +2240,16 @@ fn run_cli() -> Result<i32> {
             c.save(&s)?;
             println!("Отложено");
         }
+        "renew-soon" => {
+            if a.len() != 3 || a[1] != "--device" || a[2].is_empty() {
+                bail!("Specify renew-soon --device UDID")
+            }
+            let result = sync_impl(&c, &mut s, Some(&a[2]), true, true)?;
+            if arr(&result["refreshed"]).is_empty() {
+                bail!("No matching original IPA could be renewed")
+            }
+            println!("{}", result);
+        }
         "renew" => {
             let target = a.get(1).map(|x| x.to_lowercase());
             let mut found = false;
@@ -2218,6 +2313,41 @@ mod tests {
             fs::create_dir_all(d).unwrap();
         }
         (home, c)
+    }
+    #[test]
+    fn preflight_does_not_invent_available_capacity() {
+        let limits = json!({"is_free":true,"app_ids":{"free":0},"fetched_at":1000});
+        let device = json!({"at":1000,"apps":[{},{},{}],"developer_mode":false});
+        let ready = preflight(&limits, &device, true, true, true, 1001.);
+        assert_eq!(ready["slots"], 0);
+        assert_eq!(ready["hints"], json!(["developer", "ids"]));
+        let stale = preflight(&limits, &device, true, true, true, 2101.);
+        assert_eq!(stale["hints"], json!(["trust", "refresh"]));
+        assert!(stale["slots"].is_null() && stale["ids"].is_null());
+        let offline = preflight(&limits, &device, false, true, false, 1000.);
+        assert_eq!(offline["hints"], json!(["connect", "login"]));
+        let paid = preflight(
+            &json!({"is_free":false,"fetched_at":1000}),
+            &device,
+            true,
+            true,
+            true,
+            1000.,
+        );
+        assert!(paid["slots"].is_null() && paid["ids"].is_null());
+    }
+    #[test]
+    fn upcoming_includes_expired_but_not_unknown_or_distant() {
+        let t = 10. * DAY;
+        for (expiry, expected) in [
+            (0., false),
+            (t - 1., true),
+            (t + 3. * DAY, true),
+            (t + 3. * DAY + 1., false),
+        ] {
+            assert_eq!(due_soon(&json!({"profile_expiry":expiry}), t), expected)
+        }
+        assert!(!due_soon(&json!({}), t));
     }
     #[test]
     fn version_order_is_numeric() {

@@ -101,7 +101,7 @@ Apple controls all quotas, profile validity and account restrictions. MiLoadly c
 
 The open-source signing engine communicates with Apple and its Anisette provider. See [engine/SOURCE.md](engine/SOURCE.md) for provenance and data flow. Local state and retained IPA files live in `~/MiLoadly` by default; the watched folder is configurable, and Sidelight retains session credentials in the platform's user configuration directory. The CLI status can contain account names and device identifiers, so do not post raw status or logs publicly. MiLoadly does not embed an AI service or send your IPA to a language model.
 
-The updater checks the canonical GitHub repository over HTTPS, selects the exact platform archive, and verifies its SHA-256 digest. Stable users receive stable releases; beta users can receive newer betas or a stable release. Updates require your confirmation for the specific offered version. HTTPS and digest verification do not substitute for independent publisher signing. See [SECURITY.md](SECURITY.md).
+The updater checks the canonical GitHub repository over HTTPS, selects the exact platform archive, and verifies its SHA-256 digest and detached Ed25519 signature (from 0.5.0-beta.6). Stable users receive stable releases; beta users can receive newer betas or a stable release. Updates require your confirmation for the specific offered version. HTTPS and digest verification do not substitute for independent publisher signing. See [SECURITY.md](SECURITY.md).
 
 ## Build & contribute
 

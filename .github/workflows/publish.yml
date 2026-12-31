@@ -1,4 +1,4 @@
-name: Publish verified release
+name: Stage verified release
 on:
   workflow_run:
     workflows: [Native builds]
@@ -21,7 +21,7 @@ jobs:
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: release-artifacts
-      - name: Verify matrix artifacts and publish exact production commit
+      - name: Verify matrix artifacts and draft exact production commit
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -52,4 +52,4 @@ jobs:
           cat > /tmp/notes.md <<'NOTES'
           Native builds for macOS (Apple silicon and Intel), Windows x64, and Linux x64. Each archive has a SHA-256 checksum. Builds and automated tests passed on the target operating systems; physical iPhone signing, installation and renewal still require real-device verification. macOS is ad-hoc signed, Windows is not Authenticode-signed. See README, CHANGELOG and SECURITY for requirements, features and limitations.
           NOTES
-          gh release create "$tag" -R "$REPO" --target "$SHA" --title "MiLoadly $version" --notes-file /tmp/notes.md "${flags[@]}" "${artifacts[@]}"
+          gh release create "$tag" --draft -R "$REPO" --target "$SHA" --title "MiLoadly $version" --notes-file /tmp/notes.md "${flags[@]}" "${artifacts[@]}"
