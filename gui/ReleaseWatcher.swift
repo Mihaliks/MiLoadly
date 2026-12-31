@@ -17,7 +17,7 @@ private struct ReleaseInfo: Decodable, Identifiable {
     @Published fileprivate var failure = false
     @Published fileprivate var downloading = false
     private var checked = false
-    private let current = Bundle.main.object(forInfoDictionaryKey: "MiLoadlyReleaseVersion") as? String ?? "0.5.0-beta.1"
+    private let current = Bundle.main.object(forInfoDictionaryKey: "MiLoadlyReleaseVersion") as? String ?? "0.5.0-beta.3"
     private var helper: URL? { Bundle.main.resourceURL?.appendingPathComponent("backend/miloadly-updater") }
 
     private nonisolated static func run(helper: URL, args: [String]) throws -> Data {

@@ -8,17 +8,17 @@ Independent native CLI, invoked by the desktop client. No Python or browser runt
 miloadly-updater check --current 0.4.0
 ```
 
-Returns one JSON object (`version`, `tag`, `release_url`, `asset_name`, `bytes`, `sha256`) or `null`. No update is offered when offline, when the latest release is a prerelease, when no matching asset/checksum exists, or when the version is not newer. The client must display the offered version and ask the person before invoking:
+Returns one JSON object (`version`, `tag`, `release_url`, `asset_name`, `bytes`, `sha256`) or `null`. The updater scans bounded pages of published GitHub releases and selects the newest eligible SemVer with a matching asset/checksum. Stable installations are offered stable versions only. Prerelease installations may move to newer versions of their same prerelease channel (for example `0.5.0-beta.1` → `0.5.0-beta.2`) or to a newer stable release. Draft, mismarked, non-newer, and different-channel releases are never offered. Offline or no eligible matching release returns `null`. The client must display the offered version and ask the person before invoking:
 
 ```text
 miloadly-updater apply --current 0.4.0 --version 0.4.1 --target /absolute/install/root --pid 1234
 ```
 
-The `--version` is the exact version the person accepted. If the published release changes before the click, the update is refused. `apply` stages and verifies the download before returning `{"started":true,"version":"0.4.1","log_path":"..."}` with exit status 0. The GUI must exit only after this success response; the detached worker waits up to 120 seconds for that PID to disappear. A failure during download leaves the existing app running and unchanged. The worker waits up to five minutes for the background and manual install locks without killing a signing operation.
+The `--version` is the exact version the person accepted. An intervening newer release never substitutes for the confirmed version; if the exact version was withdrawn, reclassified, or has lost its matching asset, the update is refused. `apply` stages and verifies the download before returning `{"started":true,"version":"0.4.1","log_path":"..."}` with exit status 0. The GUI must exit only after this success response; the detached worker waits up to 120 seconds for that PID to disappear. A failure during download leaves the existing app running and unchanged. The worker waits up to five minutes for the background and manual install locks without killing a signing operation.
 
 ## Release asset layout
 
-A stable tag is `vX.Y.Z` or `X.Y.Z`. Publish exact platform-specific names:
+Stable tags are `vX.Y.Z` or `X.Y.Z`; prerelease tags use SemVer, for example `vX.Y.Z-beta.2`, and must be marked prerelease in GitHub. Include the full version (including any prerelease suffix) in exact platform-specific asset names:
 
 - `MiLoadly-X.Y.Z-macos-arm64.zip` / `MiLoadly-X.Y.Z-macos-x64.zip`, enclosing `MiLoadly.app`.
 - `MiLoadly-X.Y.Z-windows-x64.zip` (or `windows-arm64.zip`).

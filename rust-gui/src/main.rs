@@ -27,7 +27,7 @@ fn main() -> eframe::Result<()> {
     };
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("MiLoadly")
-        .with_inner_size([850.0, 770.0])
+        .with_inner_size([790.0, 680.0])
         .with_min_inner_size([650.0, 570.0])
         .with_drag_and_drop(true);
     if let Ok(icon) = image::load_from_memory(include_bytes!("../assets/AppIcon.png")) {

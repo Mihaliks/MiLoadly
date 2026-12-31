@@ -29,7 +29,7 @@ if [[ -d gui/Resources ]]; then ditto gui/Resources "$contents/Resources"; fi
 
 swiftc -parse-as-library -O -swift-version 5 -target "$arch-apple-macosx14.0" \
   -framework SwiftUI -framework AppKit -framework UniformTypeIdentifiers \
-  gui/Models.swift gui/Client.swift gui/Views.swift gui/ReleaseWatcher.swift gui/MiLoadlyApp.swift \
+  gui/Models.swift gui/Client.swift gui/Views.swift gui/SettingsPanel.swift gui/ReleaseWatcher.swift gui/MiLoadlyApp.swift \
   -o "$contents/MacOS/MiLoadly"
 
 if [[ -f "$icon_src" ]]; then
@@ -56,7 +56,7 @@ fi
 if [[ ! -x "$core_bin" ]]; then (cd rust-core && cargo build --release --locked); fi
 if [[ ! -x "$updater_bin" ]]; then (cd rust-updater && cargo build --release --locked); fi
 for binary in "$core_bin" "$updater_bin" "$engine_bin_dir/sidelight-cli" "$engine_bin_dir/miloadly-probe"; do
-  if [[ ! -x "$binary" ]] || ! lipo -verify_arch "$arch" "$binary"; then
+  if [[ ! -x "$binary" ]] || ! lipo "$binary" -verify_arch "$arch"; then
     echo "Missing $arch Rust binary: $binary" >&2; exit 2
   fi
 done
@@ -85,7 +85,7 @@ cat > "$contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$short_version</string>
   <key>MiLoadlyReleaseVersion</key><string>$version</string>
-  <key>CFBundleVersion</key><string>4</string>
+  <key>CFBundleVersion</key><string>6</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>

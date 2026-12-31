@@ -135,6 +135,14 @@ struct MiLoadlyLimits: Codable, Equatable {
     let app_ids: MiLoadlyAppIDLimits
 }
 
+struct MiLoadlySettings: Codable, Equatable {
+    let language: String
+    let renew_mode: String
+    let renew_hour: Int?
+    let apps_dir: String
+    let default_apps_dir: String
+}
+
 struct MiLoadlyStatus: Codable, Equatable {
     let accounts: [MiLoadlyAccount]
     let selected_account: String?
@@ -144,6 +152,7 @@ struct MiLoadlyStatus: Codable, Equatable {
     let agent_running: Bool
     let gui_app_installed: Bool?
     let apps_dir: String
+    let settings: MiLoadlySettings?
     let limits: MiLoadlyLimits?
     let apps: [MiLoadlyWatchedApp]
     let devices: [MiLoadlyDevice]

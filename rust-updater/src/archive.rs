@@ -405,4 +405,54 @@ mod tests {
         gzip.finish().unwrap();
         assert!(extract(&f, &temp.path().join("badtar"), "linux").is_err());
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn actual_mac_release_archive_when_supplied() {
+        let Ok(path) = std::env::var("MILOADLY_TEST_ARCHIVE") else {
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let app = extract(
+            std::path::Path::new(&path),
+            &temp.path().join("unpacked"),
+            "macos",
+        )
+        .unwrap();
+        assert!(app.join("Contents/Resources/backend/miloadly").is_file());
+        let status = std::process::Command::new("/usr/bin/codesign")
+            .args(["--verify", "--deep", "--strict"])
+            .arg(app)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn actual_portable_release_archive_when_supplied() {
+        let Ok(path) = std::env::var("MILOADLY_TEST_ARCHIVE") else {
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let root = extract(
+            std::path::Path::new(&path),
+            &temp.path().join("unpacked"),
+            std::env::consts::OS,
+        )
+        .unwrap();
+        let ext = std::env::consts::EXE_SUFFIX;
+        assert_eq!(
+            std::fs::read_to_string(root.join(".miloadly-install"))
+                .unwrap()
+                .trim(),
+            "MiLoadly"
+        );
+        assert!(root.join(format!("MiLoadly{ext}")).is_file());
+        assert!(root.join(format!("backend/miloadly{ext}")).is_file());
+        assert!(root
+            .join(format!("backend/miloadly-updater{ext}"))
+            .is_file());
+        assert!(root
+            .join(format!("backend/engine/bin/miloadly-probe{ext}"))
+            .is_file());
+    }
 }

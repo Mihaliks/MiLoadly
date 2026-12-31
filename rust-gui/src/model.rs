@@ -11,9 +11,32 @@ pub struct Status {
     pub auto_update: Option<bool>,
     pub agent_running: bool,
     pub apps_dir: String,
+    pub settings: Option<Settings>,
     pub limits: Option<Limits>,
     pub apps: Vec<WatchedApp>,
     pub devices: Vec<Device>,
+}
+
+/// Configuration returned by the Rust backend. Optional in legacy status responses.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Settings {
+    pub language: String,
+    pub renew_mode: String,
+    pub renew_hour: Option<u8>,
+    pub apps_dir: String,
+    pub default_apps_dir: String,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            language: "system".to_owned(),
+            renew_mode: "adaptive".to_owned(),
+            renew_hour: None,
+            apps_dir: String::new(),
+            default_apps_dir: String::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -209,6 +232,19 @@ mod tests {
                 .unwrap();
         assert_eq!(old.devices[0].verified, None);
         assert!(old.apps.is_empty());
+    }
+    #[test]
+    fn settings_contract_and_legacy_absence() {
+        let status: Status = serde_json::from_str(r#"{"settings":{"language":"ru","renew_mode":"before_1_day","renew_hour":null,"apps_dir":"/custom","default_apps_dir":"/default"}}"#).unwrap();
+        let settings = status.settings.unwrap();
+        assert_eq!(settings.language, "ru");
+        assert_eq!(settings.renew_mode, "before_1_day");
+        assert_eq!(settings.renew_hour, None);
+        assert_eq!(settings.apps_dir, "/custom");
+        assert!(serde_json::from_str::<Status>("{}")
+            .unwrap()
+            .settings
+            .is_none());
     }
     #[test]
     fn target_selection_is_never_ambiguous() {

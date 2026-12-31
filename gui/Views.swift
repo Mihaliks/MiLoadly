@@ -3,7 +3,13 @@ import AppKit
 import UniformTypeIdentifiers
 import Combine
 
-private func tr(_ value: String) -> String { NSLocalizedString(value, comment: "MiLoadly") }
+func tr(_ value: String) -> String {
+    let selected = ProcessInfo.processInfo.environment["MILOADLY_RENDER_LANG"] ?? UserDefaults.standard.string(forKey: "MiLoadlyUILanguage") ?? "system"
+    if selected != "system", let path = Bundle.main.path(forResource: selected, ofType: "lproj"), let bundle = Bundle(path: path) {
+        return bundle.localizedString(forKey: value, value: value, table: nil)
+    }
+    return NSLocalizedString(value, comment: "MiLoadly")
+}
 
 private func expiryText(_ days: Double?) -> String {
     guard let days else { return "" }
@@ -42,10 +48,10 @@ private struct Surface: ViewModifier {
     func body(content: Content) -> some View {
         content.background {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(selected ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.035))
+                .fill(selected ? Color.accentColor.opacity(0.07) : Color(nsColor: .controlBackgroundColor))
         }.overlay {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(selected ? Color.accentColor.opacity(0.30) : Color.primary.opacity(0.08), lineWidth: 1)
+                .strokeBorder(selected ? Color.accentColor.opacity(0.30) : Color.primary.opacity(0.10), lineWidth: 0.8)
                 .allowsHitTesting(false)
         }
     }
@@ -117,6 +123,7 @@ private struct AppIconView: View {
 struct ContentView: View {
     @EnvironmentObject var client: MiLoadlyClient
     @State private var showLimitDetails = false
+    @State private var showSettings = false
     private let refreshTimer = Timer.publish(every: 10, on: .main, in: .common).autoconnect()
 
     private var autoRenew: Binding<Bool> {
@@ -137,7 +144,7 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Text("MiLoadly").font(.system(size: 19, weight: .semibold))
+                Text("MiLoadly").font(.system(size: 18, weight: .semibold)).tracking(-0.5)
                 if client.busy { ProgressView().controlSize(.small) }
                 Spacer()
                 Toggle("Автопродление", isOn: autoRenew)
@@ -156,9 +163,18 @@ struct ContentView: View {
                 .buttonStyle(.borderless)
                 .disabled(client.busy)
                 .help("Обновить состояние и лимиты")
+                Button { showSettings.toggle() } label: { Image(systemName: "gearshape") }
+                    .buttonStyle(.borderless).help("Настройки").accessibilityLabel("Настройки")
+                    .disabled(client.status?.settings == nil || client.busy)
+                    .popover(isPresented: $showSettings, arrowEdge: .bottom) {
+                        if let settings = client.status?.settings {
+                            SettingsPanel(settings: settings) { showSettings = false }.environmentObject(client)
+                        }
+                    }
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 12)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(Color(nsColor: .windowBackgroundColor))
             Divider()
             if let status = client.status, !status.agent_running {
                 HStack(spacing: 8) {
@@ -167,17 +183,28 @@ struct ContentView: View {
                     Spacer()
                     Button("Запустить агент") { client.enableAgent() }
                         .controlSize(.small).disabled(client.busy)
-                }.padding(.horizontal, 18).padding(.vertical, 9)
+                }.padding(.horizontal, 14).padding(.vertical, 6)
                 Divider()
             }
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 14) {
                     limitsSection
-                    accountsSection
-                    appsSection
-                    devicesSection
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .top, spacing: 15) {
+                            appsSection.frame(minWidth: 365, maxWidth: .infinity, alignment: .topLeading)
+                            VStack(alignment: .leading, spacing: 14) {
+                                accountsSection
+                                devicesSection
+                            }.frame(minWidth: 295, maxWidth: 330, alignment: .topLeading)
+                        }.frame(minWidth: 675, alignment: .topLeading)
+                        VStack(alignment: .leading, spacing: 14) {
+                            accountsSection
+                            appsSection
+                            devicesSection
+                        }
+                    }
                 }
-                .padding(18)
+                .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             if let message = client.message {
@@ -190,7 +217,7 @@ struct ContentView: View {
                 .padding(.vertical, 8)
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Color(nsColor: .underPageBackgroundColor))
         .onAppear { client.load() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             client.refresh()
@@ -201,19 +228,36 @@ struct ContentView: View {
     }
 
     private var limitsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Лимиты").font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
-                Spacer()
+                Text("Лимиты").font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary)
+                if let limits = client.status?.limits {
+                    Text(limits.is_free ? "Free Personal Team" : "Apple Developer Program")
+                        .font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                        .lineLimit(1)
+                        .help(limits.is_free ? tr("· профиль, устройства и App ID живут 7 дней") : "Apple Developer Program")
+                }
+                Spacer(minLength: 4)
                 if let limits = client.status?.limits {
                     Text("обновлено \(timeString(limits.fetched_at))")
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    Button { showLimitDetails.toggle() } label: { Label("Подробности", systemImage: "list.bullet") }
+                        .buttonStyle(.bordered).controlSize(.small)
+                        .popover(isPresented: $showLimitDetails, arrowEdge: .bottom) {
+                            ScrollView {
+                                Text(limitsDetail(limits).isEmpty ? tr("Нет данных") : limitsDetail(limits))
+                                    .font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading).padding(14)
+                            }.frame(width: 350, height: 240)
+                        }
                 }
             }
             if let limits = client.status?.limits {
-                HStack(alignment: .top, spacing: 10) {
+                HStack(alignment: .top, spacing: 8) {
                     limitCard(
-                        title: "Сертификаты", explanation: "Сертификат — ключ разработчика для подписи. Один сертификат может подписывать много приложений. Apple ограничивает число активных сертификатов каждого типа; отзыв сертификата может нарушить работу подписанных им приложений.",
+                        title: "Сертификаты", symbol: "checkmark.seal", explanation: "Сертификат — ключ разработчика для подписи. Один сертификат может подписывать много приложений. Apple ограничивает число активных сертификатов каждого типа; отзыв сертификата может нарушить работу подписанных им приложений.",
                         active: limits.certificates.active, total: limits.certificates.limit,
                         subtitle: limits.certificates.by_type.map { "\($0.name) \($0.active)/\($0.limit)" }.joined(separator: " · ").isEmpty
                             ? String.localizedStringWithFormat(tr("активно %lld"), Int64(limits.certificates.active))
@@ -221,34 +265,18 @@ struct ContentView: View {
                         color: limits.certificates.free > 0 ? .green : .orange
                     )
                     limitCard(
-                        title: "Устройства", explanation: "Это число iPhone и других устройств, зарегистрированных в выбранной команде Apple. Каждый уникальный телефон занимает один слот. Лимит не зависит от числа установленных на нём приложений.",
+                        title: "Устройства", symbol: "iphone", explanation: "Это число iPhone и других устройств, зарегистрированных в выбранной команде Apple. Каждый уникальный телефон занимает один слот. Лимит не зависит от числа установленных на нём приложений.",
                         active: limits.devices.active, total: limits.devices.limit,
                         subtitle: deviceLimitSubtitle(limits),
                         color: limits.devices.free > 0 ? .green : .orange
                     )
                     limitCard(
-                        title: "App ID", explanation: "App ID — уникальный идентификатор приложения в команде Apple. Само приложение и его расширения могут занимать отдельные App ID. Это не число приложений на iPhone. Повторная подпись того же идентификатора обычно не требует нового App ID.",
+                        title: "App ID", symbol: "square.stack.3d.up", explanation: "App ID — уникальный идентификатор приложения в команде Apple. Само приложение и его расширения могут занимать отдельные App ID. Это не число приложений на iPhone. Повторная подпись того же идентификатора обычно не требует нового App ID.",
                         active: limits.app_ids.active, total: limits.app_ids.limit,
                         subtitle: limits.app_ids.limit > 0 ? String.localizedStringWithFormat(tr("свободно %lld"), Int64(limits.app_ids.free)) : tr("без недельного лимита"),
                         color: limits.app_ids.free > 0 || limits.app_ids.limit == 0 ? .green : .orange
                     )
                 }
-                HStack(spacing: 6) {
-                    Text(limits.email).font(.system(size: 11.5, weight: .medium))
-                    Text(limits.is_free ? "Free Personal Team" : "Apple Developer Program")
-                        .font(.system(size: 11.5)).foregroundStyle(.secondary)
-                    if limits.is_free {
-                        Text("· профиль, устройства и App ID живут 7 дней")
-                            .font(.system(size: 11.5)).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
-                DisclosureGroup("Подробности", isExpanded: $showLimitDetails) {
-                    Text(limitsDetail(limits).isEmpty ? tr("Нет данных") : limitsDetail(limits))
-                        .font(.system(size: 11.5)).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-                        .padding(.top, 5)
-                }.font(.system(size: 12))
                 if let err = limits.error, !err.isEmpty {
                     Text(err).font(.system(size: 11.5)).foregroundStyle(.orange)
                 }
@@ -259,15 +287,19 @@ struct ContentView: View {
         }
     }
 
-    private func limitCard(title: LocalizedStringKey, explanation: LocalizedStringKey, active: Int, total: Int, subtitle: String, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 4) {
+    private func limitCard(title: LocalizedStringKey, symbol: String, explanation: LocalizedStringKey, active: Int, total: Int, subtitle: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                Image(systemName: symbol).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                 Text(title).font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
                 ExplanationBadge(title: title, explanation: explanation)
             }
-            Text(limitValue(active, total)).font(.system(size: 22, weight: .semibold, design: .rounded)).foregroundStyle(color)
-                .monospacedDigit()
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text("\(active)").font(.system(size: 23, weight: .semibold, design: .rounded)).foregroundStyle(.primary).monospacedDigit()
+                if total > 0 { Text("/ \(total)").font(.system(size: 14, weight: .medium)).foregroundStyle(.secondary).monospacedDigit() }
+                Spacer(minLength: 0)
+            }
             if total > 0 {
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
@@ -276,9 +308,9 @@ struct ContentView: View {
                     }
                 }.frame(height: 3).accessibilityHidden(true)
             } else { Color.clear.frame(height: 3) }
-            Text(subtitle).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(2).frame(minHeight: 26, alignment: .topLeading)
+            Text(subtitle).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(2).frame(minHeight: 24, alignment: .topLeading)
         }
-        .padding(12)
+        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .modifier(Surface())
     }
@@ -311,9 +343,9 @@ struct ContentView: View {
     }
 
     private var accountsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Аккаунты").font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
+                Text("Аккаунты").font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary)
                 Spacer()
                 if let status = client.status, !status.accounts.isEmpty {
                     Button { client.openLoginInTerminal() } label: {
@@ -329,7 +361,7 @@ struct ContentView: View {
                     Button("Войти по Apple ID") { client.openLoginInTerminal() }
                         .buttonStyle(.bordered)
                 } else {
-                    VStack(spacing: 4) {
+                    VStack(spacing: 0) {
                         ForEach(status.accounts) { account in
                             Button {
                                 client.switchAccount(account.email)
@@ -337,21 +369,24 @@ struct ContentView: View {
                                 HStack(spacing: 10) {
                                     Image(systemName: account.selected ? "checkmark.circle.fill" : "circle")
                                         .foregroundStyle(account.selected ? Color.accentColor : Color.secondary)
-                                    Text(account.email).font(.system(size: 13.5, weight: account.selected ? .medium : .regular))
-                                    if !account.team.isEmpty {
-                                        Text(account.team).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(account.email).font(.system(size: 12.5, weight: account.selected ? .semibold : .regular)).lineLimit(1)
+                                        if !account.team.isEmpty {
+                                            Text(account.team).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1)
+                                        }
                                     }
-                                    Spacer()
+                                    Spacer(minLength: 0)
                                 }
                                 .padding(.horizontal, 10)
-                                .padding(.vertical, 8)
-                                .modifier(Surface(selected: account.selected))
+                                .padding(.vertical, 7)
+                                .background(account.selected ? Color.accentColor.opacity(0.07) : Color.clear)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .disabled(client.busy)
+                            if account.id != status.accounts.last?.id { Divider().padding(.horizontal, 10) }
                         }
-                    }
+                    }.clipShape(RoundedRectangle(cornerRadius: 10)).modifier(Surface())
                 }
             } else {
                 ProgressView().controlSize(.small)
@@ -360,9 +395,9 @@ struct ContentView: View {
     }
 
     private var appsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Приложения").font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
+                Text("Приложения").font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary)
                 Spacer()
                 Button { client.revealQueue() } label: { Image(systemName: "folder") }
                     .buttonStyle(.borderless).help("Открыть папку IPA")
@@ -380,14 +415,16 @@ struct ContentView: View {
                         VStack(spacing: 6) {
                             Image(systemName: "arrow.down.doc").font(.system(size: 22)).foregroundStyle(.secondary)
                             Text("Перетащи IPA сюда или выбери файл").font(.system(size: 12))
-                        }.frame(maxWidth: .infinity).padding(25)
+                        }.frame(maxWidth: .infinity).padding(.vertical, 16)
+                            .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(Color.primary.opacity(0.16), style: StrokeStyle(lineWidth: 1, dash: [4, 4])) }
                     }.buttonStyle(.plain).disabled(client.busy)
                 } else {
-                    LazyVStack(spacing: 6) {
+                    LazyVStack(spacing: 0) {
                         ForEach(status.apps) { app in
                             appRow(app)
+                            if app.id != status.apps.last?.id { Divider().padding(.horizontal, 10) }
                         }
-                    }
+                    }.clipShape(RoundedRectangle(cornerRadius: 10)).modifier(Surface())
                 }
                 HStack(spacing: 10) {
                     if !status.devices.isEmpty {
@@ -396,15 +433,15 @@ struct ContentView: View {
                             ForEach(status.devices) { device in
                                 Text(device.name + (device.online ? "" : " (" + tr("не на связи") + ")")).tag(Optional(device.udid))
                             }
-                        }.pickerStyle(.menu).frame(maxWidth: 250).disabled(client.busy)
+                        }.pickerStyle(.menu).labelsHidden().frame(maxWidth: 170).disabled(client.busy)
                     }
                     Spacer()
                     Button {
                         client.installSelected()
                     } label: {
-                        Label("Установить выбранные", systemImage: "arrow.down.circle.fill")
+                        Label("Установить (\(client.selected.count))", systemImage: "arrow.down.circle.fill")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.borderedProminent).controlSize(.small)
                     .disabled(client.selected.isEmpty || client.busy || (status.devices.count > 1 && client.selectedDevice == nil))
                 }
                 .padding(.top, 2)
@@ -419,7 +456,7 @@ struct ContentView: View {
     }
 
     private func appRow(_ app: MiLoadlyWatchedApp) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 9) {
             Toggle("", isOn: Binding(
                 get: { client.selected.contains(app.bundle_id) },
                 set: { on in
@@ -428,31 +465,29 @@ struct ContentView: View {
                 .labelsHidden()
                 .toggleStyle(.checkbox)
                 .disabled(client.busy)
-            AppIconView(path: app.icon, name: app.name, size: 34)
-            HStack(spacing: 7) {
-                Text(app.name).font(.system(size: 14, weight: .medium)).lineLimit(1).help(app.bundle_id)
-                Text("\(app.version) (\(app.build))").font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
+            AppIconView(path: app.icon, name: app.name, size: 29)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(app.name).font(.system(size: 12.5, weight: .semibold)).lineLimit(1).help(app.bundle_id)
+                Text("\(app.version) (\(app.build))").font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
             HStack(spacing: 8) {
                 if let pending = app.pending {
                     switch pending.status {
-                    case "waiting": Text("ждёт").font(.system(size: 11.5)).foregroundStyle(.secondary)
-                    case "approved": Text("подтверждено").font(.system(size: 11.5)).foregroundStyle(Color.accentColor)
-                    case "dismissed": Text("отложено").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    case "waiting": statusPill("ждёт", color: .orange)
+                    case "approved": statusPill("подтверждено", color: .accentColor)
+                    case "dismissed": statusPill("отложено", color: .secondary)
                     default: EmptyView()
                     }
                 }
                 if let summary = installedSummary(app) {
-                    Text(summary.text)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(daysColor(summary.days))
+                    Text(summary.text).font(.system(size: 11, weight: .semibold)).foregroundStyle(daysColor(summary.days)).monospacedDigit()
                 }
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .modifier(Surface())
+        .padding(.vertical, 6)
+        .background(client.selected.contains(app.bundle_id) ? Color.accentColor.opacity(0.045) : Color.clear)
         .contextMenu {
             if app.pending != nil {
                 Button("Отложить обновление") { client.dismiss(app.bundle_id) }
@@ -469,9 +504,9 @@ struct ContentView: View {
     }
 
     private var devicesSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Устройства").font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
+                Text("Устройства").font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary)
                 Spacer()
                 if hasInstalledApps {
                     Button {
@@ -501,26 +536,30 @@ struct ContentView: View {
     private func deviceCard(_ device: MiLoadlyDevice) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Image(systemName: device.online && device.transport.hasPrefix("wifi") ? "wifi" : "iphone")
-                    .foregroundStyle(device.online ? Color.accentColor : Color.secondary)
-                Text(device.name).font(.system(size: 14, weight: .medium)).lineLimit(1)
-                if !device.online { Text("Не на связи").font(.system(size: 11.5)).foregroundStyle(.secondary) }
-                else if device.verified == false { Text("Последние известные данные").font(.system(size: 11)).foregroundStyle(.orange).lineLimit(1) }
-                if device.online {
-                    Text(device.transport.hasPrefix("wifi") ? "Wi-Fi" : "USB").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7).fill(device.online ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.06))
+                    Image(systemName: device.online && device.transport.hasPrefix("wifi") ? "wifi" : "iphone")
+                        .font(.system(size: 13, weight: .medium)).foregroundStyle(device.online ? Color.accentColor : Color.secondary)
+                }.frame(width: 30, height: 30)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(device.name).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
+                    if !device.online { Text("Не на связи").font(.system(size: 10.5)).foregroundStyle(.secondary) }
+                    else if device.verified == false { Text("Последние известные данные").font(.system(size: 10.5)).foregroundStyle(.orange).lineLimit(1) }
+                    else {
+                        let details = [device.transport.hasPrefix("wifi") ? "Wi-Fi" : "USB", device.model ?? "", device.system ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+                        Text(details).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
-                if let model = device.model, !model.isEmpty {
-                    Text(model).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
-                }
-                if let version = device.system, !version.isEmpty { Text(version).font(.system(size: 11.5)).foregroundStyle(.secondary) }
+                Spacer(minLength: 0)
                 if device.developer_mode == false && device.online { Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).help("На iPhone выключен режим разработчика") }
-                Spacer()
                 if let count = device.sideloaded_count {
-                    Text("приложений \(limitValue(count, device.sideloaded_limit ?? 0))")
-                        .font(.system(size: 11.5))
+                    Text(limitValue(count, device.sideloaded_limit ?? 0))
+                        .font(.system(size: 11, weight: .semibold)).monospacedDigit()
                         .foregroundStyle(device.sideloaded_limit == 3 && count >= 3 ? Color.orange : Color.secondary)
+                        .help("Установленные приложения")
                 }
             }
+            if !device.apps.isEmpty { Divider() }
             if device.apps.isEmpty {
                 Text(tr(device.online ? "Нет sideload-приложений" : "Приложения появятся при подключении"))
                     .font(.system(size: 11.5)).foregroundStyle(.secondary)
@@ -528,8 +567,8 @@ struct ContentView: View {
             }
             ForEach(device.apps) { app in
                 HStack(spacing: 8) {
-                    AppIconView(path: app.icon, name: app.name, size: 28)
-                    Text(app.name).font(.system(size: 13))
+                    AppIconView(path: app.icon, name: app.name, size: 24)
+                    Text(app.name).font(.system(size: 12)).lineLimit(1)
                     Text(app.version).font(.system(size: 11.5)).foregroundStyle(.secondary)
                     if app.managed == false {
                         Text("с телефона").font(.system(size: 10.5)).foregroundStyle(.secondary)
@@ -542,11 +581,18 @@ struct ContentView: View {
                     }
                 }
                 .help(appHelp(app))
-                .padding(.leading, 16)
+                .padding(.leading, 4)
             }
         }
-        .padding(10)
+        .padding(9)
         .modifier(Surface())
+    }
+
+    private func statusPill(_ title: LocalizedStringKey, color: Color) -> some View {
+        Text(title).font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(color).padding(.horizontal, 7).padding(.vertical, 3)
+            .background(color.opacity(0.12), in: Capsule())
+            .lineLimit(1)
     }
 
     private func appHelp(_ app: MiLoadlyDeviceApp) -> String {

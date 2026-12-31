@@ -198,12 +198,8 @@ pub fn stage_and_launch(
     pid: u32,
 ) -> Result<PathBuf> {
     let target = safe_target(target)?;
-    let offer = release::available(current)?.ok_or_else(|| err("no eligible update available"))?;
-    if release::version(&offer.version)? != *offered {
-        return Err(err(
-            "the available release changed; check again before confirming",
-        ));
-    }
+    let offer = release::confirmed(current, offered)?.ok_or_else(||
+        err("the confirmed release is no longer available or eligible; check again before confirming"))?;
     let parent = target
         .parent()
         .ok_or_else(|| err("installation has no parent directory"))?;

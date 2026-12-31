@@ -15,7 +15,13 @@ struct SmokeRender {
         let data = try Data(contentsOf: URL(fileURLWithPath: args[1]))
         let status = try JSONDecoder().decode(MiLoadlyStatus.self, from: data)
         let client = MiLoadlyClient(previewStatus: status)
-        let content = ContentView().environmentObject(client)
+        let lang = ProcessInfo.processInfo.environment["MILOADLY_RENDER_LANG"] ?? "ru"
+        let isSettings = ProcessInfo.processInfo.environment["MILOADLY_RENDER_SETTINGS"] == "1"
+        let preview: AnyView
+        if isSettings, let settings = status.settings { preview = AnyView(SettingsPanel(settings: settings, close: {})) }
+        else { preview = AnyView(ContentView()) }
+        let content = preview.environmentObject(client)
+            .environment(\.locale, Locale(identifier: lang))
             .environment(\.colorScheme, args[5] == "dark" ? .dark : .light)
         let view = NSHostingView(rootView: content)
         view.appearance = NSAppearance(named: args[5] == "dark" ? .darkAqua : .aqua)

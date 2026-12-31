@@ -14,7 +14,9 @@ use std::{
     time::Duration,
 };
 
-const API: &str = "https://api.github.com/repos/Mihaliks/MiLoadly/releases/latest";
+const RELEASES_API: &str = "https://api.github.com/repos/Mihaliks/MiLoadly/releases";
+const RELEASES_PER_PAGE: usize = 50;
+const RELEASES_MAX_PAGES: usize = 4;
 const REPO: &str = "https://github.com/Mihaliks/MiLoadly";
 const META_MAX: u64 = 2 * 1024 * 1024;
 const CHECKSUM_MAX: u64 = 8192;
@@ -70,7 +72,7 @@ fn platform(os: &str, arch: &str) -> Option<(&'static str, &'static str, &'stati
 fn asset_name(v: &Version, os: &str, arch: &str) -> Option<String> {
     let (os, arch, ext) = platform(os, arch)?;
     // Build metadata is not used in release tags/assets (avoids multiple names for one version).
-    if !v.build.is_empty() || !v.pre.is_empty() {
+    if !v.build.is_empty() {
         return None;
     }
     Some(format!("MiLoadly-{v}-{os}-{arch}.{ext}"))
@@ -161,6 +163,31 @@ fn parse_checksum(bytes: &[u8], filename: &str) -> Result<String> {
     }
     digest_string(&format!("sha256:{hash}")).ok_or_else(|| err("invalid SHA-256"))
 }
+// Only published versions that agree with GitHub's prerelease flag are eligible.
+// A stable install never crosses to a prerelease. A prerelease install can move to a
+// newer version on the same first-identifier channel (e.g. beta.1 -> beta.2) or stable.
+fn eligible_version(release: &Release, current: &Version) -> Option<Version> {
+    if release.draft {
+        return None;
+    }
+    let v = version(&release.tag_name).ok()?;
+    if !v.build.is_empty()
+        || !v.cmp_precedence(current).is_gt()
+        || (release.tag_name != v.to_string() && release.tag_name != format!("v{v}"))
+        || release.prerelease != !v.pre.is_empty()
+    {
+        return None;
+    }
+    if !v.pre.is_empty() {
+        let current_channel = current.pre.as_str().split('.').next();
+        let offered_channel = v.pre.as_str().split('.').next();
+        if current.pre.is_empty() || current_channel != offered_channel {
+            return None;
+        }
+    }
+    Some(v)
+}
+
 fn offer_from_release(
     release: Release,
     current: &Version,
@@ -168,16 +195,9 @@ fn offer_from_release(
     arch: &str,
     checksum: impl FnOnce(&Asset) -> Result<Vec<u8>>,
 ) -> Result<Option<Offer>> {
-    if release.draft || release.prerelease {
+    let Some(v) = eligible_version(&release, current) else {
         return Ok(None);
-    }
-    let v = version(&release.tag_name)?;
-    if !v.pre.is_empty() || !v.build.is_empty() || v <= *current {
-        return Ok(None);
-    }
-    if release.tag_name != v.to_string() && release.tag_name != format!("v{v}") {
-        return Err(err("unexpected release tag format"));
-    }
+    };
     let Some(name) = asset_name(&v, os, arch) else {
         return Ok(None);
     };
@@ -216,25 +236,78 @@ fn offer_from_release(
     }))
 }
 
-pub fn available(current: &Version) -> Result<Option<Offer>> {
+// The listing is unordered with respect to SemVer; choose the newest eligible version that
+// actually contains the correct platform asset. Confirmation selects precisely the accepted
+// version, even if a newer one has appeared since the prompt. No fallback is allowed on apply.
+fn select_offer(
+    releases: Vec<Release>,
+    current: &Version,
+    confirmed: Option<&Version>,
+    os: &str,
+    arch: &str,
+    mut checksum: impl FnMut(&Asset) -> Result<Vec<u8>>,
+) -> Result<Option<Offer>> {
+    let mut eligible: Vec<_> = releases
+        .into_iter()
+        .filter_map(|release| {
+            let v = eligible_version(&release, current)?;
+            if confirmed.is_some_and(|expected| v != *expected) {
+                return None;
+            }
+            Some((v, release))
+        })
+        .collect();
+    eligible.sort_by(|(a, _), (b, _)| b.cmp_precedence(a));
+    // Both `v1.2.3` and `1.2.3` may coexist as tags; refuse ambiguous version identities.
+    if eligible.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err(err("ambiguous published release version"));
+    }
+    for (_, release) in eligible {
+        if let Some(offer) = offer_from_release(release, current, os, arch, &mut checksum)? {
+            return Ok(Some(offer));
+        }
+    }
+    Ok(None)
+}
+
+fn published_releases() -> Result<Vec<Release>> {
     let client = Client::builder()
         .user_agent("MiLoadly-Updater/1.0")
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(12))
         .redirect(Policy::none())
         .build()?;
-    let response = client
-        .get(API)
-        .header("Accept", "application/vnd.github+json")
-        .send()?;
-    if response.status().as_u16() == 404 {
-        return Ok(None);
+    let mut releases = Vec::new();
+    // Only request bounded pages of this exact, fixed GitHub endpoint. Never follow Link
+    // headers or arbitrary URLs supplied by a response.
+    for page in 1..=RELEASES_MAX_PAGES {
+        let response = client
+            .get(RELEASES_API)
+            .query(&[("per_page", RELEASES_PER_PAGE), ("page", page)])
+            .header("Accept", "application/vnd.github+json")
+            .send()?;
+        if response.status().as_u16() == 404 {
+            return Ok(Vec::new());
+        }
+        let raw = bounded_bytes(response.error_for_status()?, META_MAX)?;
+        let mut batch: Vec<Release> = serde_json::from_slice(&raw)?;
+        if batch.len() > RELEASES_PER_PAGE {
+            return Err(err("release listing exceeds page limit"));
+        }
+        let last = batch.len() < RELEASES_PER_PAGE;
+        releases.append(&mut batch);
+        if last {
+            break;
+        }
     }
-    let raw = bounded_bytes(response.error_for_status()?, META_MAX)?;
-    let release: Release = serde_json::from_slice(&raw)?;
-    offer_from_release(
-        release,
+    Ok(releases)
+}
+
+fn lookup(current: &Version, confirmed: Option<&Version>) -> Result<Option<Offer>> {
+    select_offer(
+        published_releases()?,
         current,
+        confirmed,
         std::env::consts::OS,
         std::env::consts::ARCH,
         |sidecar| {
@@ -245,6 +318,14 @@ pub fn available(current: &Version) -> Result<Option<Offer>> {
             bounded_bytes(response, CHECKSUM_MAX)
         },
     )
+}
+
+pub fn available(current: &Version) -> Result<Option<Offer>> {
+    lookup(current, None)
+}
+
+pub fn confirmed(current: &Version, offered: &Version) -> Result<Option<Offer>> {
+    lookup(current, Some(offered))
 }
 
 pub fn download(offer: &Offer, destination: &Path) -> Result<()> {
@@ -306,7 +387,7 @@ mod tests {
         Release {
             tag_name: v.to_owned(),
             draft: false,
-            prerelease: false,
+            prerelease: !version(v).unwrap().pre.is_empty(),
             assets: vec![Asset {
                 name: name.to_owned(),
                 size: 3,
@@ -350,6 +431,157 @@ mod tests {
         assert!(offer_from_release(
             r,
             &version("0.3.0").unwrap(),
+            "macos",
+            "aarch64",
+            |_| unreachable!()
+        )
+        .unwrap()
+        .is_none());
+    }
+    fn mac_release(tag: &str) -> Release {
+        let v = version(tag).unwrap();
+        mocked(tag, &asset_name(&v, "macos", "aarch64").unwrap())
+    }
+    #[test]
+    fn prerelease_channels_and_stable_upgrade() {
+        let current = version("0.5.0-beta.1").unwrap();
+        let choices = vec![
+            mac_release("v0.5.0-beta.2"),
+            mac_release("v0.6.0-alpha.1"),
+            mac_release("v0.6.0-rc.3"),
+            mac_release("v0.4.0"),
+            mac_release("v0.5.0-beta.1"),
+        ];
+        let offer = select_offer(
+            choices,
+            &current,
+            None,
+            "macos",
+            "aarch64",
+            |_| unreachable!(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(offer.version, "0.5.0-beta.2");
+        assert_eq!(offer.asset_name, "MiLoadly-0.5.0-beta.2-macos-arm64.zip");
+        let choices = vec![mac_release("v0.5.0"), mac_release("v0.5.0-beta.3")];
+        assert_eq!(
+            select_offer(
+                choices,
+                &current,
+                None,
+                "macos",
+                "aarch64",
+                |_| unreachable!()
+            )
+            .unwrap()
+            .unwrap()
+            .version,
+            "0.5.0"
+        );
+        let stable = version("0.5.0").unwrap();
+        let choices = vec![
+            mac_release("v0.7.0-beta.2"),
+            mac_release("v0.6.0"),
+            mac_release("v0.5.1"),
+        ];
+        assert_eq!(
+            select_offer(
+                choices,
+                &stable,
+                None,
+                "macos",
+                "aarch64",
+                |_| unreachable!()
+            )
+            .unwrap()
+            .unwrap()
+            .version,
+            "0.6.0"
+        );
+    }
+    #[test]
+    fn drafts_misclassified_versions_and_downgrades_are_excluded() {
+        let current = version("0.5.0-beta.2").unwrap();
+        let mut draft = mac_release("v0.6.0-beta.1");
+        draft.draft = true;
+        let mut mislabeled = mac_release("v0.6.0-beta.2");
+        mislabeled.prerelease = false;
+        let mut mislabeled_stable = mac_release("v0.6.0");
+        mislabeled_stable.prerelease = true;
+        assert!(select_offer(
+            vec![
+                draft,
+                mislabeled,
+                mislabeled_stable,
+                mac_release("v0.5.0-beta.1"),
+                mac_release("v0.5.0-beta.2")
+            ],
+            &current,
+            None,
+            "macos",
+            "aarch64",
+            |_| unreachable!()
+        )
+        .unwrap()
+        .is_none());
+    }
+    #[test]
+    fn confirmation_never_substitutes_a_newer_release() {
+        let current = version("0.5.0-beta.1").unwrap();
+        let accepted = version("0.5.0-beta.2").unwrap();
+        let choices = vec![mac_release("v0.5.0-beta.3"), mac_release("v0.5.0-beta.2")];
+        assert_eq!(
+            select_offer(
+                choices,
+                &current,
+                Some(&accepted),
+                "macos",
+                "aarch64",
+                |_| unreachable!()
+            )
+            .unwrap()
+            .unwrap()
+            .version,
+            "0.5.0-beta.2"
+        );
+        assert!(select_offer(
+            vec![mac_release("v0.5.0-beta.3")],
+            &current,
+            Some(&accepted),
+            "macos",
+            "aarch64",
+            |_| unreachable!()
+        )
+        .unwrap()
+        .is_none());
+        let mut withdrawn = mac_release("v0.5.0-beta.2");
+        withdrawn.draft = true;
+        assert!(select_offer(
+            vec![withdrawn, mac_release("v0.5.0-beta.3")],
+            &current,
+            Some(&accepted),
+            "macos",
+            "aarch64",
+            |_| unreachable!()
+        )
+        .unwrap()
+        .is_none());
+        assert!(select_offer(
+            vec![mac_release("0.5.0-beta.2"), mac_release("v0.5.0-beta.2")],
+            &current,
+            Some(&accepted),
+            "macos",
+            "aarch64",
+            |_| unreachable!()
+        )
+        .is_err());
+        let stable = version("0.5.0").unwrap();
+        let beta = version("0.6.0-beta.2").unwrap();
+        assert!(select_offer(
+            vec![mac_release("v0.6.0-beta.2")],
+            &stable,
+            Some(&beta),
             "macos",
             "aarch64",
             |_| unreachable!()

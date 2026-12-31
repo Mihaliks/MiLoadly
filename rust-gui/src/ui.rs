@@ -1,6 +1,6 @@
 use crate::{
     backend::{self, Runtime, VERSION},
-    model::{self, Device, Limits, Release, Status, WatchedApp},
+    model::{self, Device, Limits, Release, Settings, Status, WatchedApp},
 };
 use eframe::egui::{
     self, Align, Align2, Button, Color32, CornerRadius, FontFamily, FontId, Frame, Id, Layout,
@@ -32,29 +32,29 @@ impl Palette {
     fn new(dark: bool) -> Self {
         if dark {
             Self {
-                bg: Color32::from_rgb(25, 27, 31),
-                card: Color32::from_rgb(35, 38, 44),
-                border: Color32::from_rgb(53, 58, 66),
-                title: Color32::from_rgb(239, 242, 247),
-                soft: Color32::from_rgb(165, 174, 188),
-                accent: Color32::from_rgb(84, 153, 255),
+                bg: Color32::from_rgb(19, 21, 25),
+                card: Color32::from_rgb(28, 31, 37),
+                border: Color32::from_rgb(43, 48, 57),
+                title: Color32::from_rgb(242, 244, 249),
+                soft: Color32::from_rgb(158, 167, 182),
+                accent: Color32::from_rgb(78, 137, 246),
                 good: Color32::from_rgb(89, 210, 149),
                 warn: Color32::from_rgb(245, 182, 89),
                 bad: Color32::from_rgb(255, 118, 123),
-                muted: Color32::from_rgb(50, 56, 66),
+                muted: Color32::from_rgb(40, 45, 54),
             }
         } else {
             Self {
-                bg: Color32::from_rgb(246, 247, 250),
+                bg: Color32::from_rgb(244, 246, 249),
                 card: Color32::WHITE,
-                border: Color32::from_rgb(222, 226, 233),
-                title: Color32::from_rgb(29, 35, 46),
+                border: Color32::from_rgb(225, 229, 236),
+                title: Color32::from_rgb(22, 30, 43),
                 soft: Color32::from_rgb(100, 111, 128),
-                accent: Color32::from_rgb(21, 108, 239),
+                accent: Color32::from_rgb(43, 105, 228),
                 good: Color32::from_rgb(26, 144, 83),
                 warn: Color32::from_rgb(178, 108, 26),
                 bad: Color32::from_rgb(195, 52, 61),
-                muted: Color32::from_rgb(233, 237, 243),
+                muted: Color32::from_rgb(236, 239, 245),
             }
         }
     }
@@ -68,6 +68,11 @@ enum Event {
         status: Result<Status, String>,
     },
     Pick(Option<Vec<PathBuf>>),
+    PickFolder(Option<PathBuf>),
+    Settings {
+        result: Result<Settings, String>,
+        status: Result<Status, String>,
+    },
     Login(Result<(), String>),
     Folder(Result<(), String>),
     UpdateCheck(Result<Option<Release>, String>),
@@ -78,6 +83,8 @@ pub struct MiLoadly {
     runtime: Runtime,
     fixture: bool,
     ru: bool,
+    settings: Settings,
+    settings_modal: bool,
     dark: bool,
     status: Option<Status>,
     selected: HashSet<String>,
@@ -105,10 +112,14 @@ fn tr(ru: bool, english: &'static str, russian: &'static str) -> &'static str {
     }
 }
 fn russian_locale() -> bool {
-    ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"]
-        .iter()
-        .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
-        .is_some_and(|s| s.to_lowercase().starts_with("ru"))
+    sys_locale::get_locale().is_some_and(|s| s.to_lowercase().starts_with("ru"))
+}
+fn preferred_russian(language: &str) -> bool {
+    match language {
+        "ru" => true,
+        "en" => false,
+        _ => russian_locale(),
+    }
 }
 
 fn style(ctx: &egui::Context, dark: bool) {
@@ -144,16 +155,16 @@ fn style(ctx: &egui::Context, dark: bool) {
     ] {
         w.corner_radius = CornerRadius::same(7);
     }
-    s.spacing.item_spacing = egui::vec2(8.0, 7.0);
-    s.spacing.button_padding = egui::vec2(10.0, 6.0);
-    s.spacing.interact_size = egui::vec2(30.0, 29.0);
+    s.spacing.item_spacing = egui::vec2(7.0, 4.0);
+    s.spacing.button_padding = egui::vec2(9.0, 4.0);
+    s.spacing.interact_size = egui::vec2(26.0, 26.0);
     s.text_styles.insert(
         egui::TextStyle::Body,
-        FontId::new(14.0, FontFamily::Proportional),
+        FontId::new(13.0, FontFamily::Proportional),
     );
     s.text_styles.insert(
         egui::TextStyle::Button,
-        FontId::new(13.5, FontFamily::Proportional),
+        FontId::new(12.5, FontFamily::Proportional),
     );
     s.text_styles.insert(
         egui::TextStyle::Small,
@@ -171,6 +182,8 @@ impl MiLoadly {
             runtime,
             fixture: fixture.is_some(),
             ru: russian_locale(),
+            settings: Settings::default(),
+            settings_modal: false,
             dark,
             status: None,
             selected: HashSet::new(),
@@ -238,6 +251,11 @@ impl MiLoadly {
         if self.selected_device.is_none() {
             self.selected_device = model::default_device(&data);
         }
+        if let Some(settings) = data.settings.clone() {
+            self.apply_settings(settings);
+        } else if self.settings.apps_dir.is_empty() {
+            self.settings.apps_dir = data.apps_dir.clone();
+        }
         self.status = Some(data);
         self.last_refresh = Instant::now();
     }
@@ -283,6 +301,53 @@ impl MiLoadly {
             let result = runtime.command(&args);
             let status = runtime.status(false);
             let _ = tx.send(Event::Action { result, status });
+            ctx.request_repaint();
+        });
+    }
+
+    fn apply_settings(&mut self, settings: Settings) {
+        self.ru = preferred_russian(&settings.language);
+        self.settings = settings;
+    }
+
+    fn change_settings(&mut self, ctx: &egui::Context, options: Vec<OsString>) {
+        if !self.idle() {
+            return;
+        }
+        self.busy = Some(self.t("Saving settings…", "Сохраняю настройки…").into());
+        self.message = None;
+        let runtime = self.runtime.clone();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let mut args = backend::words(&["settings"]);
+            args.extend(options);
+            let result = runtime.command(&args).and_then(|_| {
+                let output = runtime.command(&backend::words(&["settings", "--json"]))?;
+                serde_json::from_str::<Settings>(&output)
+                    .map_err(|e| format!("Invalid settings: {e}"))
+            });
+            let status = runtime.status(false);
+            let _ = tx.send(Event::Settings { result, status });
+            ctx.request_repaint();
+        });
+    }
+
+    fn pick_apps_folder(&mut self, ctx: &egui::Context) {
+        if !self.idle() {
+            return;
+        }
+        self.busy = Some(self.t("Choosing folder…", "Выбор папки…").into());
+        let initial_dir = PathBuf::from(&self.settings.apps_dir);
+        let title = self.t("Select watched IPA folder", "Выбрать папку с IPA");
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new().set_title(title);
+            if initial_dir.is_absolute() && initial_dir.is_dir() {
+                dialog = dialog.set_directory(initial_dir);
+            }
+            let _ = tx.send(Event::PickFolder(dialog.pick_folder()));
             ctx.request_repaint();
         });
     }
@@ -406,6 +471,42 @@ impl MiLoadly {
                         }
                     }
                 }
+                Event::Settings { result, status } => {
+                    self.busy = None;
+                    self.last_refresh = Instant::now();
+                    let settings_ok = result.is_ok();
+                    match result {
+                        Ok(settings) => self.apply_settings(settings),
+                        Err(error) => {
+                            self.ru = preferred_russian(&self.settings.language);
+                            self.message = Some((error, true));
+                        }
+                    }
+                    match status {
+                        Ok(status) => self.apply_status(status),
+                        Err(error) if settings_ok => self.message = Some((error, true)),
+                        Err(_) => {}
+                    }
+                }
+                Event::PickFolder(path) => {
+                    self.busy = None;
+                    if let Some(path) = path {
+                        if path.is_absolute() {
+                            let mut args = backend::words(&["--apps-dir"]);
+                            args.push(path.into_os_string());
+                            self.change_settings(ctx, args);
+                        } else {
+                            self.message = Some((
+                                self.t(
+                                    "Select an absolute folder path.",
+                                    "Выбери абсолютный путь к папке.",
+                                )
+                                .into(),
+                                true,
+                            ));
+                        }
+                    }
+                }
                 Event::Pick(paths) => {
                     self.busy = None;
                     if let Some(paths) = paths {
@@ -445,24 +546,22 @@ impl MiLoadly {
     fn header(&mut self, ui: &mut egui::Ui) {
         let p = self.p();
         ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(RichText::new("MiLoadly").size(23.0).strong().color(p.title));
-                ui.label(
-                    RichText::new(self.t(
-                        "Sideloading, simplified.",
-                        "Установка iOS-приложений без лишнего.",
-                    ))
-                    .size(12.0)
+            ui.label(RichText::new("MiLoadly").size(20.0).strong().color(p.title));
+            ui.label(
+                RichText::new(format!("v{VERSION}"))
+                    .size(10.5)
                     .color(p.soft),
-                );
-            });
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .button(if self.ru { "EN" } else { "RU" })
-                    .on_hover_text(self.t("Русский", "English"))
+                    .button(self.t("⚙ Settings", "⚙ Настройки"))
+                    .on_hover_text(self.t(
+                        "Language, renewal, IPA folder",
+                        "Язык, продление, папка IPA",
+                    ))
                     .clicked()
                 {
-                    self.ru = !self.ru;
+                    self.settings_modal = true;
                 }
                 if ui
                     .add_enabled(
@@ -481,7 +580,7 @@ impl MiLoadly {
                 }
             });
         });
-        ui.add_space(6.0);
+        ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             let mut renew = self.status.as_ref().is_some_and(|s| s.auto_renew);
             let mut update = self.status.as_ref().and_then(|s| s.auto_update).unwrap_or(false);
@@ -501,57 +600,49 @@ impl MiLoadly {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.updating { ui.spinner(); ui.label(RichText::new(self.t("Preparing update…", "Загрузка обновления…")).size(12.0).color(p.soft)); }
                 else if let Some(label) = &self.busy { ui.spinner(); ui.label(RichText::new(label).size(12.0).color(p.soft)); }
-                else { ui.label(RichText::new(format!("v{VERSION}")).size(11.0).color(p.soft)); }
+
             });
         });
     }
 
     fn limits(&mut self, ui: &mut egui::Ui, status: &Status) {
         let p = self.p();
-        section(ui, self.t("Account limits", "Лимиты аккаунта"), p);
         let limits = status.limits.as_ref();
-        if let Some(l) = limits {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(&l.email).strong().size(13.0));
-                pill(
-                    ui,
-                    if l.is_free {
-                        "Personal Team"
-                    } else {
-                        "Developer Program"
-                    },
-                    p.accent,
-                    p.muted,
-                );
-                if l.fetched_at > 0.0 {
+        ui.horizontal(|ui| {
+            section(ui, self.t("Account limits", "Лимиты аккаунта"), p);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(l) = limits {
+                    if l.fetched_at > 0.0 {
+                        ui.label(
+                            RichText::new(age(l.fetched_at, self.ru))
+                                .size(11.0)
+                                .color(p.soft),
+                        )
+                        .on_hover_text(self.t("Last refresh", "Последнее обновление"));
+                    }
+                    pill(
+                        ui,
+                        if l.is_free {
+                            "Personal Team"
+                        } else {
+                            "Developer Program"
+                        },
+                        p.accent,
+                        p.muted,
+                    );
+                } else {
                     ui.label(
-                        RichText::new(format!(
-                            "{} {}",
-                            self.t("Updated", "Обновлено"),
-                            age(l.fetched_at, self.ru)
-                        ))
-                        .size(11.0)
+                        RichText::new(if status.login_needed {
+                            self.t("Sign in to see limits", "Войди, чтобы увидеть лимиты")
+                        } else {
+                            self.t("Unavailable · refresh", "Недоступно · обнови")
+                        })
+                        .size(11.5)
                         .color(p.soft),
                     );
                 }
             });
-        } else {
-            ui.label(
-                RichText::new(if status.login_needed {
-                    self.t(
-                        "Sign in to Apple ID to see your quotas.",
-                        "Войди через Apple ID, чтобы увидеть свои лимиты.",
-                    )
-                } else {
-                    self.t(
-                        "Account quotas are unavailable. Try Refresh.",
-                        "Лимиты пока недоступны. Нажми «Обновить».",
-                    )
-                })
-                .size(12.0)
-                .color(p.soft),
-            );
-        }
+        });
         let ru = self.ru;
         let items = [
             ("certificates", tr(ru,"Certificates", "Сертификаты"), limits.map(|l| &l.certificates), tr(ru,"Signing credentials issued to your Apple team. They are used to sign apps; revoking a certificate can invalidate apps signed with it. This is separate from phones and bundle IDs.", "Ключи подписи, выпущенные для команды Apple. Они подписывают приложения; отзыв сертификата может нарушить работу подписанных им приложений. Это не число устройств и не число App ID.")),
@@ -563,39 +654,47 @@ impl MiLoadly {
                 card(p).show(col, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(name).size(13.0).color(p.soft).strong());
-                        info(ui, id, name, description, p);
+                        ui.label(RichText::new(name).size(12.0).color(p.soft).strong());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            info(ui, id, name, description, p);
+                        });
                     });
                     let (value, fraction, tint) = match quota {
                         Some(q) if q.limit > 0 => (
-                            format!("{} / {}", q.active, q.limit),
+                            format!("{}/{}", q.active, q.limit),
                             Some((q.active as f32 / q.limit as f32).clamp(0.0, 1.0)),
                             if q.free == 0 { p.warn } else { p.good },
                         ),
                         Some(q) => (q.active.to_string(), None, p.title),
                         None => ("—".to_owned(), None, p.soft),
                     };
-                    ui.add_space(3.0);
-                    ui.label(RichText::new(value).size(24.0).strong().color(tint));
-                    ui.add_space(2.0);
-                    progress(ui, fraction, tint, p);
                     let subtitle = quota
                         .map(|q| {
                             if q.limit > 0 {
-                                format!("{} {}", q.free, tr(ru, "available", "свободно"))
+                                format!("{} {}", q.free, tr(ru, "free", "своб."))
                             } else {
-                                tr(ru, "No reported limit", "Лимит не указан").into()
+                                tr(ru, "Limit not reported", "Лимит не указан").into()
                             }
                         })
-                        .unwrap_or_else(|| tr(ru, "Awaiting data", "Нет данных").into());
-                    ui.label(RichText::new(subtitle).size(11.5).color(p.soft));
+                        .unwrap_or_else(|| tr(ru, "No data", "Нет данных").into());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(value).size(22.0).strong().color(p.title));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(RichText::new(subtitle).size(11.0).color(tint));
+                        });
+                    });
+                    progress(ui, fraction, tint, p);
                 });
             }
         });
         if let Some(l) = limits {
-            egui::CollapsingHeader::new(self.t("Quota details", "Подробности лимитов"))
-                .id_salt("quota-details")
-                .show(ui, |ui| quota_details(ui, l, self.ru, p));
+            egui::CollapsingHeader::new(
+                RichText::new(self.t("Quota details", "Подробности лимитов"))
+                    .size(11.5)
+                    .color(p.soft),
+            )
+            .id_salt("quota-details")
+            .show(ui, |ui| quota_details(ui, l, self.ru, p));
             if let Some(error) = l.error.as_ref().filter(|s| !s.is_empty()) {
                 ui.label(RichText::new(error).size(11.5).color(p.warn));
             }
@@ -643,21 +742,34 @@ impl MiLoadly {
                                 .color(if selected { p.good } else { p.soft })
                                 .size(16.0),
                         );
-                        let width = (ui.available_width() - 112.0).max(85.0);
+                        let width = (ui.available_width() - 90.0).max(85.0);
                         ui.allocate_ui_with_layout(
-                            egui::vec2(width, 31.0),
-                            Layout::top_down(Align::Min),
+                            egui::vec2(width, 25.0),
+                            Layout::left_to_right(Align::Center),
                             |ui| {
-                                ui.set_max_width(width);
-                                ui.add(
+                                let team_width = if account.team.is_empty() {
+                                    0.0
+                                } else {
+                                    132.0_f32.min(width * 0.35)
+                                };
+                                let email_width = (width - team_width).max(60.0);
+                                ui.add_sized(
+                                    [email_width, 22.0],
                                     egui::Label::new(
-                                        RichText::new(&account.email).strong().size(13.5),
+                                        RichText::new(&account.email).strong().size(13.0),
                                     )
                                     .truncate(),
                                 )
                                 .on_hover_text(&account.email);
-                                if !account.team.is_empty() {
-                                    ui.label(RichText::new(&account.team).size(11.0).color(p.soft));
+                                if team_width > 0.0 {
+                                    ui.add_sized(
+                                        [team_width - 7.0, 20.0],
+                                        egui::Label::new(
+                                            RichText::new(&account.team).size(11.0).color(p.soft),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(&account.team);
                                 }
                             },
                         );
@@ -706,6 +818,7 @@ impl MiLoadly {
                         self.idle() && !status.apps_dir.is_empty(),
                         Button::new(self.t("Open folder", "Открыть папку")),
                     )
+                    .on_hover_text(&status.apps_dir)
                     .clicked()
                 {
                     self.reveal(ui.ctx());
@@ -715,34 +828,44 @@ impl MiLoadly {
         if status.apps.is_empty() {
             card(p).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.add_space(10.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(RichText::new("↓").size(30.0).color(p.accent));
-                    ui.label(
-                        RichText::new(self.t("Drop IPA files here", "Перетащи IPA-файлы сюда"))
-                            .strong()
-                            .size(15.0),
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("↓").size(24.0).color(p.accent));
+                    let width = (ui.available_width() - 112.0).max(100.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width, 31.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_max_width(width);
+                            ui.spacing_mut().item_spacing.y = 1.5;
+                            ui.label(
+                                RichText::new(
+                                    self.t("Drop IPA files here", "Перетащи IPA-файлы сюда"),
+                                )
+                                .strong()
+                                .size(13.0),
+                            );
+                            ui.label(
+                                RichText::new(self.t(
+                                    "Import multiple apps at once.",
+                                    "Можно импортировать сразу несколько приложений.",
+                                ))
+                                .size(11.5)
+                                .color(p.soft),
+                            );
+                        },
                     );
-                    ui.label(
-                        RichText::new(self.t(
-                            "You can import several apps at once.",
-                            "Можно импортировать сразу несколько приложений.",
-                        ))
-                        .size(12.0)
-                        .color(p.soft),
-                    );
-                    ui.add_space(4.0);
-                    if ui
-                        .add_enabled(
-                            self.idle(),
-                            primary(self.t("Browse files", "Выбрать файлы"), p),
-                        )
-                        .clicked()
-                    {
-                        self.pick(ui.ctx());
-                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add_enabled(
+                                self.idle(),
+                                Button::new(self.t("Browse files", "Выбрать файлы")),
+                            )
+                            .clicked()
+                        {
+                            self.pick(ui.ctx());
+                        }
+                    });
                 });
-                ui.add_space(10.0);
             });
             return;
         }
@@ -780,7 +903,7 @@ impl MiLoadly {
                 self.queue_row(ui, app, status);
             }
             ui.separator();
-            ui.add_space(4.0);
+            ui.add_space(1.0);
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(self.t("Target device", "Устройство"))
@@ -866,7 +989,7 @@ impl MiLoadly {
                     self.selected.remove(&app.bundle_id);
                 }
             }
-            self.app_icon(ui, app.icon.as_deref(), &app.name, 36.0);
+            self.app_icon(ui, app.icon.as_deref(), &app.name, 29.0);
             let preferred = self
                 .selected_device
                 .as_ref()
@@ -882,12 +1005,13 @@ impl MiLoadly {
             let width = (ui.available_width() - if app.pending.is_some() { 230.0 } else { 110.0 })
                 .max(90.0);
             ui.allocate_ui_with_layout(
-                egui::vec2(width, 34.0),
+                egui::vec2(width, 29.0),
                 Layout::top_down(Align::Min),
                 |ui| {
                     ui.set_max_width(width);
+                    ui.spacing_mut().item_spacing.y = 1.0;
                     ui.add(
-                        egui::Label::new(RichText::new(&app.name).strong().size(14.0)).truncate(),
+                        egui::Label::new(RichText::new(&app.name).strong().size(13.0)).truncate(),
                     )
                     .on_hover_text(&app.name);
                     ui.add(
@@ -996,7 +1120,7 @@ impl MiLoadly {
         } else {
             for d in &status.devices {
                 self.device_card(ui, d);
-                ui.add_space(5.0);
+                ui.add_space(3.0);
             }
         }
     }
@@ -1007,7 +1131,8 @@ impl MiLoadly {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(&device.name).strong().size(15.0));
+                    ui.spacing_mut().item_spacing.y = 1.5;
+                    ui.label(RichText::new(&device.name).strong().size(13.5));
                     let subtitle = [
                         device.model.as_deref().unwrap_or(""),
                         device.system.as_deref().unwrap_or(""),
@@ -1105,13 +1230,14 @@ impl MiLoadly {
             for app in &device.apps {
                 ui.separator();
                 ui.horizontal(|ui| {
-                    self.app_icon(ui, app.icon.as_deref(), &app.name, 30.0);
+                    self.app_icon(ui, app.icon.as_deref(), &app.name, 26.0);
                     let width = (ui.available_width() - 145.0).max(90.0);
                     ui.allocate_ui_with_layout(
-                        egui::vec2(width, 32.0),
+                        egui::vec2(width, 27.0),
                         Layout::top_down(Align::Min),
                         |ui| {
                             ui.set_max_width(width);
+                            ui.spacing_mut().item_spacing.y = 0.5;
                             ui.add(
                                 egui::Label::new(RichText::new(&app.name).strong().size(13.0))
                                     .truncate(),
@@ -1208,8 +1334,117 @@ impl MiLoadly {
         );
     }
 
+    fn settings_dialog(&mut self, ctx: &egui::Context) {
+        if !self.settings_modal {
+            return;
+        }
+        let p = self.p();
+        let settings = self.settings.clone();
+        let enabled = self.idle() && self.status.is_some();
+        let mut language = settings.language.clone();
+        let mut mode = settings.renew_mode.clone();
+        let mut hour = settings.renew_hour;
+        let mut pick = false;
+        let mut reset = false;
+        let mut close = false;
+        let response = egui::Modal::new(Id::new("settings")).show(ctx, |ui| {
+            ui.set_width(410.0);
+            ui.horizontal(|ui| {
+                ui.heading(self.t("Settings", "Настройки"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    close = ui.button("×").on_hover_text(self.t("Close", "Закрыть")).clicked();
+                    if self.busy.is_some() { ui.spinner(); }
+                });
+            });
+            ui.separator();
+            ui.add_enabled_ui(enabled, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(self.t("Language", "Язык")).strong());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        egui::ComboBox::from_id_salt("language-choice")
+                            .width(165.0)
+                            .selected_text(language_name(&language, self.ru))
+                            .show_ui(ui, |ui| {
+                                for choice in ["system", "ru", "en"] {
+                                    ui.selectable_value(&mut language, choice.into(), language_name(choice, self.ru));
+                                }
+                            });
+                    });
+                });
+                ui.separator();
+                ui.label(RichText::new(self.t("Automatic renewal", "Автопродление")).strong());
+                ui.horizontal(|ui| {
+                    ui.label(self.t("Schedule", "Расписание"));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        egui::ComboBox::from_id_salt("renew-mode-choice")
+                            .width(220.0)
+                            .selected_text(renew_mode_name(&mode, self.ru))
+                            .show_ui(ui, |ui| {
+                                for choice in ["adaptive", "daily", "before_3_days", "before_1_day"] {
+                                    ui.selectable_value(&mut mode, choice.into(), renew_mode_name(choice, self.ru));
+                                }
+                            });
+                    });
+                });
+                ui.add_enabled_ui(matches!(mode.as_str(), "daily" | "adaptive"), |ui| ui.horizontal(|ui| {
+                    ui.label(self.t("Daily hour (local time)", "Час продления (местное время)"));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        egui::ComboBox::from_id_salt("renew-hour-choice")
+                            .width(130.0)
+                            .selected_text(hour_name(hour, self.ru))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut hour, None, hour_name(None, self.ru));
+                                for value in 0..24 {
+                                    ui.selectable_value(&mut hour, Some(value), hour_name(Some(value), self.ru));
+                                }
+                            });
+                    });
+                }));
+                ui.label(RichText::new(self.t("Hour applies to daily or eligible adaptive renewals. The device must be reachable and the background agent running.", "Час применяется при ежедневном и подходящем адаптивном продлении. Нужны доступное устройство и работающий фоновый агент.")).size(11.5).color(p.soft));
+                ui.separator();
+                ui.label(RichText::new(self.t("Watched IPA folder", "Папка с IPA")).strong());
+                Frame::new().fill(p.muted).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(7)).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    let value = if settings.apps_dir.is_empty() { self.t("Not reported", "Не указана") } else { &settings.apps_dir };
+                    ui.add(egui::Label::new(RichText::new(value).monospace().size(11.5)).wrap()).on_hover_text(value);
+                });
+                ui.horizontal(|ui| {
+                    pick = ui.add(primary(self.t("Choose folder…", "Выбрать папку…"), p)).clicked();
+                    reset = ui.add_enabled(!settings.default_apps_dir.is_empty() && settings.apps_dir != settings.default_apps_dir, Button::new(self.t("Reset to default", "Сбросить"))).clicked();
+                });
+                ui.label(RichText::new(self.t("Existing IPA files stay in the old folder. Only the watched folder changes.", "Существующие IPA останутся в прежней папке. Изменится только отслеживаемая папка.")).size(11.5).color(p.soft));
+            });
+            if let Some((error, true)) = &self.message {
+                ui.label(RichText::new(error).size(11.5).color(p.bad));
+            }
+            ui.add_space(5.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                close |= ui.button(self.t("Done", "Готово")).clicked();
+            });
+        });
+        if close || response.should_close() {
+            self.settings_modal = false;
+        }
+        if language != settings.language {
+            self.ru = preferred_russian(&language);
+            self.change_settings(ctx, backend::words(&["--language", &language]));
+        } else if mode != settings.renew_mode {
+            self.change_settings(ctx, backend::words(&["--renew-mode", &mode]));
+        } else if hour != settings.renew_hour {
+            let value = hour.map_or_else(|| "none".into(), |hour| hour.to_string());
+            self.change_settings(ctx, backend::words(&["--renew-hour", &value]));
+        } else if reset {
+            self.change_settings(ctx, backend::words(&["--reset-apps-dir"]));
+        } else if pick {
+            self.pick_apps_folder(ctx);
+        }
+    }
+
     fn dialogs(&mut self, ctx: &egui::Context) {
         let p = self.p();
+        if self.settings_modal && !self.update_modal {
+            self.settings_dialog(ctx);
+        }
         if self.install_confirm {
             let status = self.status.clone().unwrap_or_default();
             let target = self
@@ -1306,6 +1541,7 @@ impl MiLoadly {
             && !self.install_confirm
             && !self.logout_confirm
             && !self.update_modal
+            && !self.settings_modal
         {
             self.refresh(ctx, false, false);
         }
@@ -1325,7 +1561,7 @@ impl MiLoadly {
             .frame(
                 Frame::new()
                     .fill(p.card)
-                    .inner_margin(Margin::symmetric(20, 13)),
+                    .inner_margin(Margin::symmetric(14, 8)),
             )
             .show(ctx, |ui| self.header(ui));
         if let Some((message, error)) = &self.message {
@@ -1335,7 +1571,7 @@ impl MiLoadly {
                 .frame(
                     Frame::new()
                         .fill(p.card)
-                        .inner_margin(Margin::symmetric(18, 9)),
+                        .inner_margin(Margin::symmetric(14, 6)),
                 )
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
@@ -1360,7 +1596,7 @@ impl MiLoadly {
                     });
                 });
         }
-        egui::CentralPanel::default().frame(Frame::new().fill(p.bg).inner_margin(Margin::same(18))).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(Frame::new().fill(p.bg).inner_margin(Margin::same(14))).show(ctx, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 if let Some(status) = self.status.clone() {
                     if !status.agent_running {
@@ -1368,19 +1604,18 @@ impl MiLoadly {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new("!").color(p.warn).strong());
-                                ui.label(RichText::new(self.t("Background agent is off", "Фоновый агент выключен")).size(13.0).strong());
+                                ui.label(RichText::new(self.t("Background agent is off", "Фоновый агент выключен")).size(12.0).strong()).on_hover_text(self.t("The agent renews signatures and processes approved queue items even when this window is closed.", "Агент автоматически продлевает подписи и обрабатывает подтверждённые задачи, даже когда окно закрыто."));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if ui.add_enabled(self.idle(), Button::new(self.t("Enable background agent", "Включить фоновый агент"))).clicked() { self.action(ui.ctx(), backend::words(&["setup"]), self.t("Starting agent…", "Запуск агента…").into()); }
                                 });
                             });
-                            ui.label(RichText::new(self.t("The agent renews signatures and processes approved queue items even when this window is closed.", "Агент автоматически продлевает подписи и обрабатывает подтверждённые задачи, даже когда окно закрыто.")).size(11.5).color(p.soft));
                         });
-                        ui.add_space(10.0);
+                        ui.add_space(7.0);
                     }
-                    self.limits(ui, &status); ui.add_space(13.0);
-                    self.accounts(ui, &status); ui.add_space(13.0);
-                    self.queue(ui, &status); ui.add_space(13.0);
-                    self.devices(ui, &status); ui.add_space(10.0);
+                    self.limits(ui, &status); ui.add_space(7.0);
+                    self.accounts(ui, &status); ui.add_space(7.0);
+                    self.queue(ui, &status); ui.add_space(7.0);
+                    self.devices(ui, &status); ui.add_space(4.0);
                 } else {
                     ui.add_space(40.0); ui.vertical_centered(|ui| {
                         if self.busy.is_some() { ui.spinner(); ui.label(self.t("Loading local state…", "Загрузка локального состояния…")); }
@@ -1433,28 +1668,51 @@ impl eframe::App for MiLoadly {
     }
 }
 
+fn language_name(value: &str, ru: bool) -> &'static str {
+    match value {
+        "ru" => "Русский",
+        "en" => "English",
+        _ => tr(ru, "System", "Системный"),
+    }
+}
+
+fn renew_mode_name(value: &str, ru: bool) -> &'static str {
+    match value {
+        "daily" => tr(ru, "Daily", "Ежедневно"),
+        "before_3_days" => tr(ru, "3 days before expiration", "За 3 дня до истечения"),
+        "before_1_day" => tr(ru, "1 day before expiration", "За день до истечения"),
+        _ => tr(ru, "Adaptive", "Адаптивно"),
+    }
+}
+fn hour_name(value: Option<u8>, ru: bool) -> String {
+    value.map_or_else(
+        || tr(ru, "Any time", "Любое время").into(),
+        |n| format!("{n:02}:00"),
+    )
+}
+
 fn card(p: Palette) -> Frame {
     Frame::new()
         .fill(p.card)
         .stroke(Stroke::new(1.0_f32, p.border))
-        .corner_radius(CornerRadius::same(11))
-        .inner_margin(Margin::same(12))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(8))
 }
 fn section(ui: &mut egui::Ui, title: &str, p: Palette) {
-    ui.label(RichText::new(title).size(15.0).strong().color(p.title));
+    ui.label(RichText::new(title).size(13.5).strong().color(p.title));
 }
 fn primary(label: impl Into<String>, p: Palette) -> Button<'static> {
     Button::new(RichText::new(label.into()).color(Color32::WHITE).strong())
         .fill(p.accent)
         .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(8))
-        .min_size(egui::vec2(95.0, 31.0))
+        .min_size(egui::vec2(95.0, 28.0))
 }
 fn pill(ui: &mut egui::Ui, label: &str, color: Color32, muted: Color32) {
     Frame::new()
         .fill(muted)
         .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(7, 3))
+        .inner_margin(Margin::symmetric(6, 2))
         .show(ui, |ui| {
             ui.label(RichText::new(label).size(11.0).strong().color(color));
         });
@@ -1492,7 +1750,7 @@ fn switch(ui: &mut egui::Ui, value: &mut bool, label: &str, p: Palette) -> egui:
         ui.painter()
             .layout_no_wrap(label.to_owned(), FontId::proportional(13.0), p.title);
     let (rect, mut response) = ui.allocate_exact_size(
-        egui::vec2(42.0 + label_galley.size().x + 7.0, 26.0),
+        egui::vec2(34.0 + label_galley.size().x + 7.0, 24.0),
         Sense::click(),
     );
     if response.clicked() {
@@ -1503,8 +1761,8 @@ fn switch(ui: &mut egui::Ui, value: &mut bool, label: &str, p: Palette) -> egui:
         egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *value, label)
     });
     let track = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + 21.0, rect.center().y),
-        egui::vec2(40.0, 22.0),
+        egui::pos2(rect.left() + 17.0, rect.center().y),
+        egui::vec2(32.0, 18.0),
     );
     let fill = if *value { p.accent } else { p.muted };
     ui.painter().rect(
@@ -1526,13 +1784,13 @@ fn switch(ui: &mut egui::Ui, value: &mut bool, label: &str, p: Palette) -> egui:
         egui::StrokeKind::Inside,
     );
     let knob_x = if *value {
-        track.right() - 11.0
+        track.right() - 9.0
     } else {
-        track.left() + 11.0
+        track.left() + 9.0
     };
     ui.painter().circle_filled(
         egui::pos2(knob_x, track.center().y),
-        8.0,
+        6.5,
         if *value || !p.bg.is_opaque() {
             Color32::WHITE
         } else {
@@ -1541,7 +1799,7 @@ fn switch(ui: &mut egui::Ui, value: &mut bool, label: &str, p: Palette) -> egui:
     );
     ui.painter().galley(
         egui::pos2(
-            rect.left() + 49.0,
+            rect.left() + 41.0,
             rect.center().y - label_galley.size().y / 2.0,
         ),
         label_galley,
@@ -1551,7 +1809,7 @@ fn switch(ui: &mut egui::Ui, value: &mut bool, label: &str, p: Palette) -> egui:
 }
 fn progress(ui: &mut egui::Ui, fraction: Option<f32>, tint: Color32, p: Palette) {
     let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width().max(10.0), 5.0),
+        egui::vec2(ui.available_width().max(10.0), 4.0),
         Sense::hover(),
     );
     ui.painter()
@@ -1658,6 +1916,38 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn headless_settings_dialog_and_language_follow_status() {
+        for (ru, language) in [(false, "en"), (true, "ru")] {
+            let ctx = egui::Context::default();
+            let mut status = full();
+            status.settings = Some(Settings {
+                language: language.into(),
+                renew_mode: "daily".into(),
+                renew_hour: Some(23),
+                apps_dir: "/a/very/long/fixture/path/which/must/wrap/and/not/overflow/the/dialog"
+                    .repeat(3),
+                default_apps_dir: "/default".into(),
+            });
+            let mut gui = MiLoadly::new(&ctx, test_runtime(), Some(status));
+            assert_eq!(gui.ru, ru);
+            assert_eq!(gui.settings.renew_hour, Some(23));
+            gui.settings_modal = true;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(650.0, 570.0),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| gui.render(ctx));
+            assert!(!output.shapes.is_empty());
+            assert!(gui.settings_modal);
+            assert!(gui.busy.is_none());
+            assert_eq!(hour_name(Some(23), ru), "23:00");
+        }
+    }
+
     #[test]
     fn headless_first_launch_and_empty_inventory() {
         let ctx = egui::Context::default();

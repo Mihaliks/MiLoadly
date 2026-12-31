@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use chrono::{LocalResult, TimeZone};
 use serde_json::{Value as V, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -30,6 +31,238 @@ struct Config {
     exe: PathBuf,
     user: PathBuf,
 }
+/// Settings live with the existing atomic state transaction so every agent pass sees the latest values.
+/// The original Apps folder remains the default; custom paths never relocate user state or originals.
+fn settings_json(c: &Config, s: &V) -> V {
+    let v = &s["settings"];
+    let lang = match txt(&v["language"]) {
+        "ru" => "ru",
+        "en" => "en",
+        _ => "system",
+    };
+    let mode = match txt(&v["renew_mode"]) {
+        "daily" => "daily",
+        "before_3_days" => "before_3_days",
+        "before_1_day" => "before_1_day",
+        _ => "adaptive",
+    };
+    let hour = v["renew_hour"].as_u64().filter(|n| *n <= 23);
+    json!({"language":lang,"renew_mode":mode,"renew_hour":hour,
+           "apps_dir":configured_apps_dir(c,s),"default_apps_dir":c.apps})
+}
+fn configured_apps_dir(c: &Config, s: &V) -> PathBuf {
+    let path = Path::new(txt(&s["settings"]["apps_dir"]));
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        c.apps.clone()
+    }
+}
+fn validate_apps_dir(c: &Config, path: &Path) -> Result<PathBuf> {
+    if !path.is_absolute() {
+        bail!("Apps folder must be an absolute path")
+    }
+    let real = fs::canonicalize(path).context("Apps folder must exist and be accessible")?;
+    if !real.is_dir() || real.parent().is_none() {
+        bail!("Choose an ordinary directory, not a filesystem root")
+    }
+    for protected in [&c.state, &c.library] {
+        let protected = fs::canonicalize(protected)?;
+        if real.starts_with(&protected) || protected.starts_with(&real) {
+            bail!("Apps folder must not contain or be inside MiLoadly's State or Library")
+        }
+    }
+    Ok(real)
+}
+/// The next local wall-clock hour strictly after the last signing. A DST gap moves to the
+/// next valid local instant; repeated hours choose the first instant after signing.
+fn next_local_hour(anchor: f64, hour: u32) -> f64 {
+    let Some(utc) = chrono::DateTime::from_timestamp(anchor.floor() as i64, 0) else {
+        return anchor + DAY;
+    };
+    let date = utc.with_timezone(&chrono::Local).date_naive();
+    for offset in 0..3 {
+        let Some(day) = date.checked_add_days(chrono::Days::new(offset)) else {
+            continue;
+        };
+        let Some(base) = day.and_hms_opt(hour, 0, 0) else {
+            continue;
+        };
+        for extra in 0..180 {
+            let at = base + chrono::Duration::minutes(extra);
+            let candidates = match chrono::Local.from_local_datetime(&at) {
+                LocalResult::Single(x) => vec![x.timestamp()],
+                LocalResult::Ambiguous(a, b) => vec![a.timestamp(), b.timestamp()],
+                LocalResult::None => continue,
+            };
+            // Only step into the gap if the requested hour was nonexistent, not if its normal
+            // instant had already passed. For a repeated hour, select the second if needed.
+            if let Some(t) = candidates
+                .into_iter()
+                .map(|x| x as f64)
+                .filter(|x| *x > anchor)
+                .min_by(f64::total_cmp)
+            {
+                return t;
+            }
+            break;
+        }
+    }
+    anchor + DAY
+}
+fn schedule_next(s: &V, anchor: f64, expiry: Option<f64>, just_signed: bool) -> f64 {
+    let mode = txt(&s["settings"]["renew_mode"]);
+    let expiry = expiry.filter(|x| x.is_finite() && *x > 0.);
+    let adaptive_daily = expiry.map(|x| x - anchor <= 30. * DAY).unwrap_or(true);
+    let daily =
+        mode == "daily" || (!matches!(mode, "before_1_day" | "before_3_days") && adaptive_daily);
+    let next = if daily {
+        s["settings"]["renew_hour"]
+            .as_u64()
+            .filter(|x| *x <= 23)
+            .map(|h| next_local_hour(anchor, h as u32))
+            .unwrap_or(anchor + DAY)
+    } else if let Some(exp) = expiry {
+        let threshold = if mode == "before_1_day" {
+            DAY
+        } else {
+            3. * DAY
+        };
+        if mode == "adaptive" {
+            (exp - threshold).max(anchor + DAY)
+        } else {
+            exp - threshold
+        }
+    } else {
+        anchor + DAY
+    };
+    // A very short profile should not be scheduled after expiry. After a successful signing
+    // tolerate pathological data with a minimum interval instead of a tight renewal loop.
+    let safe = expiry
+        .map(|e| if e > anchor { next.min(e - 60.) } else { next })
+        .unwrap_or(next);
+    if just_signed {
+        safe.max(anchor + 60.)
+    } else {
+        safe
+    }
+}
+fn patch_settings(c: &Config, s: &mut V, args: &[String]) -> Result<V> {
+    let mut next = s["settings"].clone();
+    if !next.is_object() {
+        next = json!({})
+    }
+    let old = settings_json(c, s);
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        i += 1;
+        match flag {
+            "--json" => {}
+            "--language" => {
+                let v = args.get(i).context("Missing language")?;
+                i += 1;
+                if !matches!(v.as_str(), "system" | "ru" | "en") {
+                    bail!("Language must be system, ru or en")
+                }
+                next["language"] = json!(v);
+            }
+            "--renew-mode" => {
+                let v = args.get(i).context("Missing renewal mode")?;
+                i += 1;
+                if !matches!(
+                    v.as_str(),
+                    "adaptive" | "daily" | "before_3_days" | "before_1_day"
+                ) {
+                    bail!("Unknown renewal mode")
+                }
+                next["renew_mode"] = json!(v);
+            }
+            "--renew-hour" => {
+                let v = args.get(i).context("Missing renewal hour")?;
+                i += 1;
+                next["renew_hour"] = if v == "none" {
+                    V::Null
+                } else {
+                    let h: u32 = v.parse().context("Renew hour must be 0..23 or none")?;
+                    if h > 23 {
+                        bail!("Renew hour must be 0..23 or none")
+                    }
+                    json!(h)
+                };
+            }
+            "--apps-dir" => {
+                let v = args.get(i).context("Missing directory")?;
+                i += 1;
+                next["apps_dir"] = json!(validate_apps_dir(c, Path::new(v))?);
+            }
+            "--reset-apps-dir" => {
+                next.as_object_mut().unwrap().remove("apps_dir");
+            }
+            _ => bail!("Unknown settings option: {flag}"),
+        }
+    }
+    // Validate the entire patch before mutating state. Only settings fields provided above change.
+    let mut out = s.clone();
+    out["settings"] = next;
+    let new = settings_json(c, &out);
+    let t = now();
+    if old["renew_mode"] != new["renew_mode"] || old["renew_hour"] != new["renew_hour"] {
+        for (id, d) in entries(&out["devices"]) {
+            for (bid, r) in entries(&d["apps"]) {
+                if !r["removed_at"].is_null() || txt(&r["version"]).is_empty() {
+                    continue;
+                }
+                let anchor = r["last_success_at"]
+                    .as_f64()
+                    .filter(|x| *x > 0. && *x <= t)
+                    .or_else(|| {
+                        if matches!(txt(&r["last_result"]), "ok" | "renewed" | "adopted") {
+                            r["last_attempt"].as_f64().filter(|x| *x > 0. && *x <= t)
+                        } else {
+                            None
+                        }
+                    })
+                    .or_else(|| r["installed_at"].as_f64().filter(|x| *x > 0. && *x <= t))
+                    .unwrap_or(t);
+                let due = schedule_next(&out, anchor, r["profile_expiry"].as_f64(), false);
+                out["devices"][&id]["apps"][&bid]["next_refresh"] = json!(due);
+            }
+        }
+    }
+    // A confirmation for a previous watched folder must never authorize a file in a new folder.
+    // Preserve the abandoned queue information as history, but require confirmation in the new queue.
+    let old_path = PathBuf::from(txt(&old["apps_dir"]));
+    let new_path = PathBuf::from(txt(&new["apps_dir"]));
+    let same = old_path == new_path
+        || fs::canonicalize(&old_path)
+            .ok()
+            .zip(fs::canonicalize(&new_path).ok())
+            .is_some_and(|(a, b)| a == b);
+    if !same {
+        if !out["approvals"].as_object().is_some_and(|m| m.is_empty())
+            || !out["pending"].as_object().is_some_and(|m| m.is_empty())
+            || !out["dismissed"].as_object().is_some_and(|m| m.is_empty())
+        {
+            let history = json!({"at":t,"apps_dir":old_path,"approvals":out["approvals"],"pending":out["pending"],"dismissed":out["dismissed"]});
+            if !out["folder_queue_history"].is_array() {
+                out["folder_queue_history"] = json!([]);
+            }
+            out["folder_queue_history"]
+                .as_array_mut()
+                .unwrap()
+                .push(history);
+        }
+        for k in ["approvals", "pending", "dismissed"] {
+            out[k] = json!({});
+        }
+    }
+    if out != *s {
+        c.save(&out)?;
+        *s = out;
+    }
+    Ok(settings_json(c, s))
+}
 fn envpath(k: &str, d: PathBuf) -> PathBuf {
     env::var_os(k).map(PathBuf::from).unwrap_or(d)
 }
@@ -37,6 +270,11 @@ impl Config {
     fn new() -> Result<Self> {
         let user = dirs::home_dir().context("Home directory unavailable")?;
         let home = envpath("MILOADLY_HOME", user.join("MiLoadly"));
+        let home = if home.is_absolute() {
+            home
+        } else {
+            env::current_dir()?.join(home)
+        };
         let state = home.join("State");
         let exe = env::current_exe()?;
         let project = exe.parent().context("Executable path unavailable")?;
@@ -106,7 +344,7 @@ impl Config {
         if !s.is_object() {
             bail!("State must be a JSON object")
         }
-        let def = json!({"version":1,"devices":{},"notes":{},"approvals":{},"dismissed":{},"pending":{},"auto_renew":true,"auto_update":false,"account_usage":{},"device_contents":{}});
+        let def = json!({"version":1,"devices":{},"notes":{},"approvals":{},"dismissed":{},"pending":{},"auto_renew":true,"auto_update":false,"account_usage":{},"device_contents":{},"settings":{}});
         for (k, v) in def.as_object().unwrap() {
             if s.get(k).is_none() {
                 s[k] = v.clone()
@@ -120,6 +358,7 @@ impl Config {
             "pending",
             "account_usage",
             "device_contents",
+            "settings",
         ] {
             if !s[k].is_object() {
                 bail!("Invalid state field: {k}")
@@ -508,11 +747,16 @@ fn signature(m: &fs::Metadata) -> V {
     }
 }
 fn scan(c: &Config) -> Result<Dict> {
+    let apps = configured_apps_dir(c, &c.load()?);
+    if let Err(e) = validate_apps_dir(c, &apps) {
+        c.log(&format!("Watched folder unavailable: {e}"));
+        return Ok(Dict::new());
+    }
     let cachep = c.state.join("ipa-index.json");
     let old = read_json(&cachep).unwrap_or(json!({}));
     let mut cache = json!({});
     let mut best: Dict = Dict::new();
-    for e in walkdir::WalkDir::new(&c.apps)
+    for e in walkdir::WalkDir::new(&apps)
         .follow_links(false)
         .into_iter()
         .filter_map(|x| x.ok())
@@ -587,12 +831,14 @@ fn add(c: &Config, paths: &[String]) -> Result<i32> {
     if paths.is_empty() {
         bail!("Choose at least one IPA")
     }
+    let apps = configured_apps_dir(c, &c.load()?);
+    validate_apps_dir(c, &apps)?;
     let mut bad = false;
     for raw in paths {
         let res = (|| -> Result<()> {
             let src = Path::new(raw);
             let sig = signature(&fs::metadata(src)?);
-            let mut f = NamedTempFile::new_in(&c.apps)?;
+            let mut f = NamedTempFile::new_in(&apps)?;
             std::io::copy(&mut File::open(src)?, &mut f)?;
             f.as_file().sync_all()?;
             if signature(&fs::metadata(src)?) != sig {
@@ -601,7 +847,7 @@ fn add(c: &Config, paths: &[String]) -> Result<i32> {
             let i = ipa_info(f.path())?;
             let d = digest(f.path())?;
             let bid = format!("{:x}", Sha256::digest(txt(&i["bundle_id"]).as_bytes()));
-            let dest = c.apps.join(format!(
+            let dest = apps.join(format!(
                 "{}-{}-{}-{}-{}.ipa",
                 safe(txt(&i["name"])).chars().take(35).collect::<String>(),
                 safe(txt(&i["version"]))
@@ -1071,17 +1317,9 @@ fn install(
             return Ok(false);
         }
     };
-    let next = expiry
-        .map(|x| {
-            if x - t <= 30. * DAY {
-                t + DAY
-            } else {
-                (x - 3. * DAY).max(t + DAY)
-            }
-        })
-        .unwrap_or(t + DAY);
+    let next = schedule_next(s, t, expiry, true);
     let mut out = if rec.is_object() { rec } else { json!({}) };
-    let fields = json!({"bundle_id":bid,"name":i["name"],"version":i["version"],"build":i["build"],"signed_bundle_id":signed,"team":team,"account":email,"profile_expiry":expiry,"next_refresh":next,"library_ipa":lib,"source_ipa":Path::new(txt(&i["path"])).file_name().unwrap_or_default().to_string_lossy(),"ipa_sha256":i["sha256"],"last_result":if renew{"renewed"}else{"ok"},"last_error":"","last_attempt":t,"retry_after":0,"warned_expiry":0});
+    let fields = json!({"bundle_id":bid,"name":i["name"],"version":i["version"],"build":i["build"],"signed_bundle_id":signed,"team":team,"account":email,"profile_expiry":expiry,"next_refresh":next,"library_ipa":lib,"source_ipa":Path::new(txt(&i["path"])).file_name().unwrap_or_default().to_string_lossy(),"ipa_sha256":i["sha256"],"last_result":if renew{"renewed"}else{"ok"},"last_error":"","last_attempt":t,"last_success_at":t,"retry_after":0,"warned_expiry":0});
     for (k, v) in entries(&fields) {
         out[&k] = v
     }
@@ -1113,7 +1351,7 @@ fn adopt(c: &Config, s: &mut V, id: &str, bid: &str, i: &V, found_id: &str, t: f
         .iter()
         .find(|a| txt(&a["bundle_id"]) == found_id)
         .and_then(|a| a["profile_expiry"].as_f64());
-    s["devices"][id]["apps"][bid] = json!({"bundle_id":bid,"name":i["name"],"version":i["version"],"build":i["build"],"signed_bundle_id":found_id,"team":team,"account":email,"installed_at":t,"profile_expiry":expiry,"next_refresh":t+DAY,"library_ipa":lib,"source_ipa":Path::new(txt(&i["path"])).file_name().unwrap_or_default().to_string_lossy(),"ipa_sha256":i["sha256"],"last_result":"adopted","last_error":"","last_attempt":0,"retry_after":0,"warned_expiry":0});
+    s["devices"][id]["apps"][bid] = json!({"bundle_id":bid,"name":i["name"],"version":i["version"],"build":i["build"],"signed_bundle_id":found_id,"team":team,"account":email,"installed_at":t,"profile_expiry":expiry,"next_refresh":schedule_next(s,t,expiry,true),"library_ipa":lib,"source_ipa":Path::new(txt(&i["path"])).file_name().unwrap_or_default().to_string_lossy(),"ipa_sha256":i["sha256"],"last_result":"adopted","last_error":"","last_attempt":0,"last_success_at":t,"retry_after":0,"warned_expiry":0});
     for k in ["pending", "approvals", "dismissed"] {
         remove(&mut s[k], bid)
     }
@@ -1390,7 +1628,7 @@ fn status(c: &Config, s: &V, watched: &Dict, live: &[V]) -> V {
         apps.push(json!({"bundle_id":bid,"name":i["name"],"version":i["version"],"build":i["build"],"path":i["path"],"file":Path::new(txt(&i["path"])).file_name().unwrap_or_default().to_string_lossy(),"icon":ipa_icon(c,txt(&i["path"])),"status":st,"installed":installed,"pending":pend[bid]}));
     }
     apps.sort_by_key(|a| txt(&a["name"]).to_lowercase());
-    json!({"accounts":accounts,"selected_account":selected,"login_needed":accounts.is_empty(),"auto_renew":flag(&s["auto_renew"],true),"auto_update":flag(&s["auto_update"],false),"agent_running":agent_running(c),"gui_app_installed":true,"apps_dir":c.apps,"limits":limits,"apps":apps,"pending":pend,"devices":devices})
+    json!({"accounts":accounts,"selected_account":selected,"login_needed":accounts.is_empty(),"auto_renew":flag(&s["auto_renew"],true),"auto_update":flag(&s["auto_update"],false),"agent_running":agent_running(c),"gui_app_installed":true,"apps_dir":configured_apps_dir(c,s),"settings":settings_json(c,s),"limits":limits,"apps":apps,"pending":pend,"devices":devices})
 }
 fn agent_running(c: &Config) -> bool {
     let p = c.state.join("agent.lock");
@@ -1701,7 +1939,7 @@ fn run_cli() -> Result<i32> {
     }
     if cmd == "--help" || cmd == "-h" {
         println!(
-            "miloadly [status --json --refresh | limits --json | add FILES... | install/approve APP [--device UDID] | pending | dismiss APP | renew [APP] | auto-renew on/off | auto-update on/off | switch EMAIL | login [-u EMAIL] | logout | setup | agent [--once] | run | apps ]"
+            "miloadly [status --json --refresh | settings --json [--language system|ru|en] [--renew-mode adaptive|daily|before_3_days|before_1_day] [--renew-hour 0..23|none] [--apps-dir PATH|--reset-apps-dir] | limits --json | add FILES... | install/approve APP [--device UDID] | pending | dismiss APP | renew [APP] | auto-renew on/off | auto-update on/off | switch EMAIL | login [-u EMAIL] | logout | setup | agent [--once] | run | apps ]"
         );
         return Ok(0);
     }
@@ -1711,7 +1949,10 @@ fn run_cli() -> Result<i32> {
     }
     if cmd == "setup" {
         setup(&c)?;
-        println!("MiLoadly готов. Папка для приложений: {}", c.apps.display());
+        println!(
+            "MiLoadly готов. Папка для приложений: {}",
+            configured_apps_dir(&c, &c.load()?).display()
+        );
         return Ok(0);
     }
     if cmd == "login" || cmd == "logout" {
@@ -1733,11 +1974,12 @@ fn run_cli() -> Result<i32> {
             .truncate(false)
             .open(c.state.join("run.lock"))?;
         let mut s = c.load()?;
-        let watched = scan(&c)?;
+        let mut watched = scan(&c)?;
         let updating = c.state.join("update-requested").is_file();
         let live =
             if !updating && f.try_lock().is_ok() && !c.state.join("update-requested").is_file() {
                 s = c.load()?;
+                watched = scan(&c)?;
                 let live = c.devices();
                 // Always retain a snapshot so the GUI remains responsive during ongoing installs.
                 for d in &live {
@@ -1772,6 +2014,9 @@ fn run_cli() -> Result<i32> {
     }
     let mut s = c.load()?;
     match cmd {
+        "settings" => {
+            println!("{}", patch_settings(&c, &mut s, &a[1..])?);
+        }
         "add" => return add(&c, &a[1..]),
         "apps" => {
             for (bid, i) in scan(&c)? {
@@ -2005,5 +2250,142 @@ mod tests {
         m.insert("com.example.app.TEAM123456".into(), json!("1 1"));
         reconcile(&c, &mut s, "phone", &m, now());
         assert!(s["devices"]["phone"]["apps"]["com.example.app"]["removed_at"].is_null());
+    }
+    #[test]
+    fn settings_patch_is_atomic_and_recomputes_due_without_install() {
+        let (_home, c) = config();
+        let mut s = c.load().unwrap();
+        let t = now();
+        let anchor = t - 2. * DAY;
+        let expiry = t + 10. * DAY;
+        s["auto_renew"] = json!(false);
+        s["devices"]["phone"] = json!({"apps":{"com.example.app":{"name":"Fixture","version":"1","build":"1","last_success_at":anchor,"profile_expiry":expiry,"next_refresh":t+DAY,"last_result":"ok","retry_after":42}}});
+        c.save(&s).unwrap();
+        let original = s.clone();
+        assert!(
+            patch_settings(
+                &c,
+                &mut s,
+                &strs(&["--language", "ru", "--renew-hour", "99"])
+            )
+            .is_err()
+        );
+        assert_eq!(s, original);
+        assert_eq!(c.load().unwrap(), original);
+        let got = patch_settings(
+            &c,
+            &mut s,
+            &strs(&[
+                "--language",
+                "ru",
+                "--renew-mode",
+                "before_1_day",
+                "--renew-hour",
+                "7",
+            ]),
+        )
+        .unwrap();
+        assert_eq!(got["language"], "ru");
+        assert_eq!(got["renew_mode"], "before_1_day");
+        assert_eq!(got["renew_hour"], 7);
+        let rec = &s["devices"]["phone"]["apps"]["com.example.app"];
+        assert_eq!(num(&rec["next_refresh"]), expiry - DAY);
+        assert_eq!(rec["last_success_at"], anchor);
+        assert_eq!(rec["retry_after"], 42);
+        assert_eq!(s["auto_renew"], false);
+        assert!(!c.engine.exists());
+        patch_settings(&c, &mut s, &strs(&["--renew-hour", "none"])).unwrap();
+        assert!(settings_json(&c, &s)["renew_hour"].is_null());
+        assert_eq!(settings_json(&c, &s)["language"], "ru");
+    }
+    #[test]
+    fn scheduling_modes_and_local_hour() {
+        let t = now();
+        let mut s = json!({"settings":{"renew_mode":"adaptive"}});
+        assert_eq!(schedule_next(&s, t, Some(t + 7. * DAY), true), t + DAY);
+        assert_eq!(
+            schedule_next(&s, t, Some(t + 365. * DAY), true),
+            t + 362. * DAY
+        );
+        s["settings"]["renew_mode"] = json!("before_3_days");
+        assert_eq!(
+            schedule_next(&s, t, Some(t + 7. * DAY), false),
+            t + 4. * DAY
+        );
+        s["settings"]["renew_mode"] = json!("daily");
+        s["settings"]["renew_hour"] = json!(9);
+        let next = schedule_next(&s, t, Some(t + 7. * DAY), true);
+        assert!(next > t && next <= t + 26. * 3600.);
+        use chrono::Timelike;
+        let local = chrono::DateTime::from_timestamp(next.floor() as i64, 0)
+            .unwrap()
+            .with_timezone(&chrono::Local);
+        // No real-world timezone skips 9am in the current range.
+        assert_eq!(local.hour(), 9);
+    }
+    #[test]
+    fn selecting_folder_preserves_files_and_rejects_protected_paths() {
+        let (_home, c) = config();
+        let mut s = c.load().unwrap();
+        let custom = c.home.join("Custom Apps");
+        fs::create_dir(&custom).unwrap();
+        fs::write(c.apps.join("existing.txt"), b"keep").unwrap();
+        fs::write(c.library.join("original.txt"), b"keep").unwrap();
+        s["approvals"]["bundle"] = json!({"key":"old"});
+        s["pending"]["bundle"] = json!({"key":"old"});
+        let root = c
+            .home
+            .ancestors()
+            .last()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        for bad in [
+            c.state.clone(),
+            c.library.clone(),
+            c.home.clone(),
+            PathBuf::from(root),
+            PathBuf::from("relative"),
+        ] {
+            assert!(
+                patch_settings(&c, &mut s, &strs(&["--apps-dir", &bad.to_string_lossy()])).is_err()
+            );
+        }
+        let got = patch_settings(
+            &c,
+            &mut s,
+            &strs(&["--apps-dir", &custom.to_string_lossy()]),
+        )
+        .unwrap();
+        let configured = PathBuf::from(txt(&got["apps_dir"]));
+        assert_eq!(configured, fs::canonicalize(&custom).unwrap());
+        assert_eq!(fs::read(c.apps.join("existing.txt")).unwrap(), b"keep");
+        assert_eq!(fs::read(c.library.join("original.txt")).unwrap(), b"keep");
+        assert!(s["approvals"].as_object().unwrap().is_empty());
+        assert_eq!(
+            s["folder_queue_history"][0]["approvals"]["bundle"]["key"],
+            "old"
+        );
+        assert_eq!(configured_apps_dir(&c, &c.load().unwrap()), configured);
+        // A complete IPA imported after the settings change must enter only the chosen folder.
+        let ipa = c.home.join("test.ipa");
+        let mut archive = zip::ZipWriter::new(File::create(&ipa).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        archive
+            .start_file("Payload/Test.app/Info.plist", opts)
+            .unwrap();
+        archive.write_all(br#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.example.settings</string><key>CFBundleName</key><string>SettingsFixture</string><key>CFBundleVersion</key><string>1</string></dict></plist>"#).unwrap();
+        archive.finish().unwrap();
+        assert_eq!(
+            add(&c, &vec![ipa.to_string_lossy().to_string()]).unwrap(),
+            0
+        );
+        let watched = scan(&c).unwrap();
+        assert!(watched.contains_key("com.example.settings"));
+        assert!(Path::new(txt(&watched["com.example.settings"]["path"])).starts_with(&configured));
+        patch_settings(&c, &mut s, &strs(&["--reset-apps-dir"])).unwrap();
+        assert_eq!(configured_apps_dir(&c, &s), c.apps);
+        assert!(scan(&c).unwrap().is_empty());
+        assert_eq!(fs::read_dir(&custom).unwrap().count(), 1);
     }
 }

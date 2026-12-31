@@ -29,6 +29,8 @@ final class MiLoadlyClient: ObservableObject {
     @Published var selectedDevice: String?
     @Published var autoRenew = true
     @Published var autoUpdate = false
+    @Published private(set) var uiLanguage = UserDefaults.standard.string(forKey: "MiLoadlyUILanguage") ?? "system"
+    var uiLocale: Locale { uiLanguage == "system" ? .current : Locale(identifier: uiLanguage) }
 
     private var initialisedSelection = false
     private var refreshing = false
@@ -95,6 +97,10 @@ final class MiLoadlyClient: ObservableObject {
 
     private func applyStatus(_ decoded: MiLoadlyStatus) {
         if status != decoded { status = decoded }
+        if let lang = decoded.settings?.language, ["system", "ru", "en"].contains(lang), lang != uiLanguage {
+            uiLanguage = lang
+            if !fixtureMode { UserDefaults.standard.set(lang, forKey: "MiLoadlyUILanguage") }
+        }
         if autoRenew != decoded.auto_renew { autoRenew = decoded.auto_renew }
         if autoUpdate != (decoded.auto_update ?? false) { autoUpdate = decoded.auto_update ?? false }
         let devices = Set(decoded.devices.map(\.udid))
@@ -219,6 +225,13 @@ final class MiLoadlyClient: ObservableObject {
     func addIPAs(_ paths: [String]) {
         guard !paths.isEmpty else { return }
         perform(["add"] + paths)
+    }
+
+    func saveSettings(language: String, mode: String, hour: Int?, appsDir: String?, resetFolder: Bool) {
+        var args = ["settings", "--language", language, "--renew-mode", mode, "--renew-hour", hour.map(String.init) ?? "none", "--json"]
+        if resetFolder { args.append("--reset-apps-dir") }
+        else if let appsDir { args += ["--apps-dir", appsDir] }
+        perform(args)
     }
 
     func enableAgent() { perform(["setup"], successMessage: nil) }

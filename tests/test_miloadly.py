@@ -226,6 +226,42 @@ class MiLoadlyFlowTests(unittest.TestCase):
         self.assertEqual(data["devices"][0]["apps"], [])
         self.assertEqual(len(self.engine_calls()), 0)
 
+    def test_settings_folder_switch_preserves_original_files(self):
+        old = self.apps / "Original.ipa"; make_ipa(old, BID, "1.0")
+        custom = self.tmp / "Shared Builds"; custom.mkdir()
+        result = self.run_miloadly("settings", "--language", "en", "--apps-dir", str(custom), "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        changed = json.loads(result.stdout)
+        self.assertEqual(changed["language"], "en")
+        self.assertEqual(Path(changed["apps_dir"]), custom.resolve())
+        self.assertTrue(old.exists())
+        self.assertNotIn(BID, self.run_miloadly("apps").stdout)
+        new = self.tmp / "New.ipa"; make_ipa(new, "com.example.second", "2.0")
+        self.assertEqual(self.run_miloadly("add", str(new)).returncode, 0)
+        self.assertEqual(len(list(custom.glob("*.ipa"))), 1)
+        status = json.loads(self.run_miloadly("status", "--json").stdout)
+        self.assertEqual(Path(status["settings"]["apps_dir"]), custom.resolve())
+        reset = self.run_miloadly("settings", "--reset-apps-dir", "--json")
+        self.assertEqual(reset.returncode, 0, reset.stderr)
+        self.assertEqual(Path(json.loads(reset.stdout)["apps_dir"]).resolve(), self.apps.resolve())
+        self.assertTrue(old.exists()); self.assertEqual(len(list(custom.glob("*.ipa"))), 1)
+        self.assertEqual(len(self.engine_calls()), 0)
+
+    def test_settings_renewal_schedule_does_not_sign_or_enable_renewal(self):
+        make_ipa(self.apps / "Demo.ipa", BID, "1.0")
+        self.assertEqual(self.run_miloadly("install", BID).returncode, 0)
+        self.run_miloadly("auto-renew", "off")
+        result = self.run_miloadly("settings", "--renew-mode", "before_3_days", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["renew_mode"], "before_3_days")
+        rec = self.state()["devices"][UDID]["apps"][BID]
+        self.assertAlmostEqual(rec["next_refresh"], rec["profile_expiry"] - 3*86400, delta=120)
+        self.assertFalse(self.state()["auto_renew"])
+        result = self.run_miloadly("settings", "--renew-mode", "daily", "--renew-hour", "6", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["renew_hour"], 6)
+        self.assertEqual(len(self.engine_calls()), 1, "settings never sign anything")
+
     def test_multi_import_preserves_same_name_and_build(self):
         a, b = self.tmp / "a.ipa", self.tmp / "b.ipa"
         make_ipa(a, "com.example.one", "1.0", "1", "Same")

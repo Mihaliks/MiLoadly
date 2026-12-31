@@ -25,6 +25,8 @@ if [[ "$os" == windows ]]; then export CARGO_TARGET_DIR="$(cygpath -w "$target_p
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 if ! command -v "$PYTHON_BIN" >/dev/null; then PYTHON_BIN=python; fi
 export CARGO_PROFILE_RELEASE_DEBUG=false CARGO_INCREMENTAL=0
+# The upstream engine defaults to fat LTO/one codegen unit; avoid runner OOM and very long links.
+export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-false}" CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-16}"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 (cd "$root/engine/source" && cargo build --release --locked -p sidelight-cli -p miloadly-probe)
 (cd "$root/rust-core" && cargo test --release --locked && cargo build --release --locked)
@@ -68,6 +70,9 @@ else
     tar -C "$stage" -czf "$stage/$name" MiLoadly
   fi
 fi
+test_archive="$stage/$name"
+if [[ "$os" == windows ]]; then test_archive="$(cygpath -w "$test_archive")"; fi
+(cd "$root/rust-updater" && MILOADLY_TEST_ARCHIVE="$test_archive" cargo test --release --locked actual_ -- --nocapture)
 if [[ -e "$output/$name" ]]; then echo "Output exists: $output/$name" >&2; exit 2; fi
 cp "$stage/$name" "$output/$name"
 "$PYTHON_BIN" "$root/scripts/checksum.py" "$output/$name"

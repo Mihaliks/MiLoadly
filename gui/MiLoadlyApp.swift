@@ -8,9 +8,10 @@ struct MiLoadlyApp: App {
         WindowGroup("MiLoadly") {
             ReleaseAwareView(content: ContentView())
                 .environmentObject(client)
-                .frame(minWidth: 620, minHeight: 520)
+                .environment(\.locale, client.uiLocale)
+                .frame(minWidth: 620, minHeight: 460)
         }
-        .defaultSize(width: 760, height: 680)
+        .defaultSize(width: 800, height: 500)
         .commands {
             CommandGroup(replacing: .newItem) {}
         }

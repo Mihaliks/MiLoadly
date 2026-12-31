@@ -1,20 +1,40 @@
 <div align="center">
 <img src="gui/Assets/AppIcon.png" width="96" alt="MiLoadly">
 <h1>MiLoadly</h1>
-<p><b>Устанавливай свои iOS-приложения. Продлевай подпись. Знай свои лимиты.</b></p>
-<a href="https://github.com/Mihaliks/MiLoadly/releases">Скачать</a> · <a href="README.md">English</a> · <a href="https://github.com/Mihaliks/MiLoadly/issues">Сообщить о баге</a>
+<h3>Одна папка. Все сборки. Твой iPhone.</h3>
+<p>Лёгкое open-source приложение для установки и обновления собственных iOS-приложений.</p>
+<a href="https://github.com/Mihaliks/MiLoadly/releases">Скачать</a> · <a href="README.md">English</a> · <a href="https://github.com/Mihaliks">Автор</a>
+<br><br>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/macos-ru-dark.png"><img src="docs/screenshots/macos-light.png" alt="Интерфейс с синтетическими данными" width="820"></picture>
 </div>
 
-<img src="docs/screenshots/macos-light.png" alt="Интерфейс с синтетическими данными">
+> **Открытая бета-версия. Полноценного ручного end-to-end тестирования на Windows и macOS с физическим iPhone не было; Linux также требует проверки на реальном устройстве.** На Mac выполнены автоматические тесты, локальная сборка и синтетические UI-проверки. CI-сборка не доказывает полноценную работу Apple ID, подписи, установки и продления. Нотаризация macOS и Authenticode-подпись Windows пока отсутствуют.
 
-**Открытая бета-версия:** Rust-ядро, нативный SwiftUI на Mac и Rust-клиент для Windows/Linux. В релизе публикуются только реально собранные артефакты. Подпись и установка через Apple ещё требуют проверки на физических устройствах; не используй бета-версию для критичных приложений.
+## Разработка без лишних действий
 
-- Очередь IPA с удобным импортом и выбором конкретного iPhone.
-- Сведения об аккаунтах, сертификатах, устройствах и App ID с пояснениями.
-- Автопродление подписи и отдельное автообновление уже установленных приложений. Новая установка всегда требует подтверждения.
-- Удалённое с телефона приложение исчезает из списка установленных после успешной проверки; при отсутствии связи показываем последние известные данные.
-- Проверка обновлений из официального GitHub-релиза при запуске. Загрузка и установка только после подтверждения.
+**Собрал IPA → положил в единую папку → MiLoadly обнаружил сборку → тестируешь на iPhone.**
 
-Скачай подходящий архив из [релизов](https://github.com/Mihaliks/MiLoadly/releases), распакуй, добавь Apple ID, подключи доверенный iPhone, импортируй IPA. На Mac перенеси `.app` в «Программы», на Windows/Linux сохрани всю папку MiLoadly. Для Linux нужен `usbmuxd`, для Windows — драйвер Apple для подключения устройства. Нотаризация macOS и подпись Windows пока отсутствуют.
+Храни версии всех своих приложений в одной конфигурируемой папке. Импортируй IPA из файлового менеджера или прямо из терминала. Агент получает статус в JSON, может положить новый билд в очередь, а MiLoadly после твоего подтверждения устанавливает его на выбранный телефон. Для уже установленного приложения можно включить автообновление новых версий; новые приложения без подтверждения не ставятся.
 
-Подробности сборки, ограничения Apple и безопасность — в [English README](README.md), [SECURITY.md](SECURITY.md) и [engine/SOURCE.md](engine/SOURCE.md). Лицензия GPL-3.0-only, движок [Sidelight](https://github.com/second-light/Sidelight).
+```bash
+miloadly add ./dist/MyApp.ipa       # IDE, CI или нейросеть
+miloadly status --json              # состояние для автоматизации
+miloadly install --device DEVICE_UDID com.example.myapp
+```
+
+- **Все приложения в одной папке**, оригиналы проверяются по SHA-256; продление использует именно установленную версию.
+- **Ясные лимиты** сертификатов, устройств и App ID, понятные подсказки, информация об аккаунтах и сроках подписи.
+- **Управление устройствами** и выбор конкретного iPhone перед установкой.
+- **Автопродление по твоим правилам:** автоматически, ежедневно или за 3/1 день до истечения, с опциональным временем суток.
+- **Настройки** языка (русский, английский, системный) и папки IPA, без переноса или удаления старых файлов.
+- **Проверенные обновления GitHub** с подтверждением конкретной версии и проверкой SHA-256.
+
+Ядро, планирование, обновлятор и Windows/Linux GUI — Rust. На macOS — нативный SwiftUI. Без Electron и Python-рантайма; локальный архив для Apple Silicon около 13 МБ.
+
+<div align="center"><img src="docs/screenshots/settings.png" width="390" alt="Настройки MiLoadly"></div>
+
+Подходящий архив ищи в [GitHub Releases](https://github.com/Mihaliks/MiLoadly/releases). Распакуй, добавь Apple ID, подключи доверенный iPhone, импортируй IPA. На Mac перенеси `.app` в «Программы», на Windows/Linux сохрани всю папку MiLoadly. Linux нужен `usbmuxd`, Windows — драйвер Apple для соединения устройства.
+
+[Руководство для разработчиков и ИИ-агентов](docs/DEVELOPER-WORKFLOW.md) · [Сборка, приватность и ограничения](README.md) · [Сообщить о баге](https://github.com/Mihaliks/MiLoadly/issues)
+
+Лицензия GPL-3.0-only, движок [Sidelight](https://github.com/second-light/Sidelight). Автор — [Mihaliks](https://github.com/Mihaliks).

@@ -7,7 +7,7 @@ stage=$(mktemp -d "${TMPDIR:-/tmp}/miloadly-engine.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 export CARGO_TARGET_DIR="$stage/target"
 if [[ -n "$ext" ]]; then export CARGO_TARGET_DIR="$(cygpath -w "$stage/target")"; fi
-export CARGO_PROFILE_RELEASE_DEBUG=false CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
+export CARGO_PROFILE_RELEASE_DEBUG=false CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 (cd "$root/engine/source" && cargo build --release --locked -p sidelight-cli -p miloadly-probe)
 mkdir -p engine/bin
 cp "$stage/target/release/sidelight-cli$ext" "$stage/target/release/miloadly-probe$ext" engine/bin/
