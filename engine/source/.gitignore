@@ -1,0 +1,24 @@
+# Builds and packages
+/target
+/dist
+/upload
+*.exe
+# Nix's environment
+/.direnv
+# Left by tests and by running from the repository
+/tests
+state.plist
+.zsign_cache
+.DS_Store
+# Made by the release workflow from windows-version.rc
+/tools/sidelight-tailnet/version.rc
+*.syso
+
+# Local container settings, credentials, exported images and library data
+/.env
+/.env.*
+/secrets/
+/library/
+
+# One-time private Apple TV pairing transfers
+*.sltv

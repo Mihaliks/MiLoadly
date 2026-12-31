@@ -1,0 +1,21 @@
+[package]
+name = "miloadly-desktop"
+version = "0.5.0-beta.1"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "MiLoadly cross-platform desktop interface"
+
+[[bin]]
+name = "miloadly-desktop"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "accesskit"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rfd = { version = "0.15.4", default-features = false, features = ["xdg-portal", "async-std"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1.31"
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }

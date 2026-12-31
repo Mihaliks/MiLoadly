@@ -1,0 +1,21 @@
+name: Bug report
+description: Report reproducible failure or visual problem
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes: {label: MiLoadly version}
+    validations: {required: true}
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options: [macOS Apple silicon, macOS Intel, Windows, Linux]
+    validations: {required: true}
+  - type: textarea
+    id: repro
+    attributes: {label: Steps to reproduce, description: 'What did you do, and what did you expect to happen?'}
+    validations: {required: true}
+  - type: textarea
+    id: error
+    attributes: {label: Error or screenshot, description: 'Redact Apple ID, device identifiers, credentials, private IPA names and paths.'}
