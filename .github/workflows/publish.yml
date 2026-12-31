@@ -1,0 +1,53 @@
+name: Publish verified release
+on:
+  workflow_run:
+    workflows: [Native builds]
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  release:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.event != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: release-artifacts
+      - name: Verify matrix artifacts and publish exact production commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$SHA" ]]
+          version="$(tr -d '\r\n' <VERSION)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]
+          tag="v$version"
+          if gh release view "$tag" -R "$REPO" >/dev/null 2>&1; then
+            echo "Release already exists; never overwrite it. Bump VERSION for the next release."
+            exit 0
+          fi
+          artifacts=()
+          for platform in macos-arm64 macos-x64 windows-x64 linux-x64; do
+            case "$platform" in linux-*) ext=tar.gz ;; *) ext=zip ;; esac
+            base="MiLoadly-$version-$platform.$ext"
+            p="release-artifacts/MiLoadly-$platform/$base"
+            [[ -f "$p" && -f "$p.sha256" ]]
+            (cd "$(dirname "$p")" && sha256sum -c "$base.sha256")
+            artifacts+=("$p" "$p.sha256")
+          done
+          flags=(); [[ "$version" == *-* ]] && flags+=(--prerelease)
+          cat > /tmp/notes.md <<'NOTES'
+          Native builds for macOS (Apple silicon and Intel), Windows x64, and Linux x64. Each archive has a SHA-256 checksum. Builds and automated tests passed on the target operating systems; physical iPhone signing, installation and renewal still require real-device verification. macOS is ad-hoc signed, Windows is not Authenticode-signed. See README, CHANGELOG and SECURITY for requirements, features and limitations.
+          NOTES
+          gh release create "$tag" -R "$REPO" --target "$SHA" --title "MiLoadly $version" --notes-file /tmp/notes.md "${flags[@]}" "${artifacts[@]}"
