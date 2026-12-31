@@ -83,7 +83,7 @@ Choose your platform on [GitHub Releases](https://github.com/Mihaliks/MiLoadly/r
 2. Add your Apple account. The signing engine handles secure interactive login and 2FA.
 3. Connect and unlock your iPhone, approve the trust prompt, and enable Developer Mode if required by iOS.
 4. Click **Add IPA**, choose the destination device and **Install**. Enable the background agent for unattended renewals.
-5. Open **Settings** to choose your IPA folder, auto-renew timing, and system/Russian/English interface language.
+5. Open **Settings** to choose your IPA folder, auto-renew timing, and system, English, Russian, German, Spanish or French interface language.
 
 Beta macOS binaries are ad-hoc signed, not notarized. Windows binaries are not yet Authenticode-signed. Run only a release you trust and verify its SHA-256 checksum. Do not bypass OS security for downloads from unknown sources.
 

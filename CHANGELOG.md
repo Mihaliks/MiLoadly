@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0-beta.4
+
+- Localize explanations, popovers, settings and common status messages in both native frontends.
+- Add German, Spanish and French alongside English, Russian and system language.
+- Fix a platform-sensitive timestamp comparison in the settings regression test.
+
 ## 0.5.0-beta.3
 
 - Compact settings for language, renewal timing (adaptive/daily/3-day/1-day, optional hour), and watched IPA folder. Existing files are not moved or deleted.

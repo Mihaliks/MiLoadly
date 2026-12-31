@@ -1,0 +1,167 @@
+{
+  "accounts": [
+    {
+      "email": "demo@example.invalid",
+      "team": "TEAM-TEST",
+      "selected": true
+    },
+    {
+      "email": "other@example.invalid",
+      "team": "OTHER",
+      "selected": false
+    }
+  ],
+  "selected_account": "demo@example.invalid",
+  "login_needed": false,
+  "auto_renew": true,
+  "auto_update": false,
+  "agent_running": true,
+  "apps_dir": "/nonexistent/synthetic/Apps",
+  "limits": {
+    "email": "demo@example.invalid",
+    "team": "TEAM-TEST",
+    "team_name": "Demo",
+    "is_free": true,
+    "fetched_at": 1730000000.0,
+    "certificates": {
+      "active": 1,
+      "limit": 3,
+      "free": 2,
+      "by_type": [
+        {
+          "name": "Apple Development",
+          "active": 1,
+          "limit": 3,
+          "free": 2
+        }
+      ]
+    },
+    "devices": {
+      "active": 2,
+      "limit": 3,
+      "free": 1,
+      "items": [
+        {
+          "name": "Simulator fixture",
+          "device_class": "iPhone",
+          "udid": "device-1",
+          "expires_text": "2027-01-05",
+          "expires": 1799222400
+        }
+      ]
+    },
+    "app_ids": {
+      "active": 10,
+      "limit": 10,
+      "free": 0,
+      "items": [
+        {
+          "identifier": "test.example.app",
+          "name": "Synthetic app"
+        }
+      ]
+    }
+  },
+  "apps": [
+    {
+      "bundle_id": "test.example.app",
+      "name": "Demo App",
+      "version": "2.3.4",
+      "build": "123",
+      "status": "update",
+      "installed": [
+        {
+          "udid": "device-1",
+          "device": "Demo iPhone",
+          "online": true,
+          "version": "1.0",
+          "build": "22",
+          "days_left": 0.6,
+          "left_text": "14h"
+        }
+      ],
+      "pending": {
+        "status": "approved",
+        "reason": "synthetic pending update",
+        "device": "device-1",
+        "bundle_id": "test.example.app",
+        "name": "Synthetic IPA with a deliberately long display name",
+        "version": "2.3.4",
+        "build": "123"
+      },
+      "path": "/nonexistent/synthetic/test.example.app.ipa",
+      "file": "test.example.app.ipa"
+    },
+    {
+      "bundle_id": "test.example.new",
+      "name": "New import",
+      "version": "1.0",
+      "build": "1",
+      "status": "ready",
+      "installed": [],
+      "path": "/nonexistent/synthetic/test.example.new.ipa",
+      "file": "test.example.new.ipa"
+    }
+  ],
+  "devices": [
+    {
+      "udid": "device-1",
+      "name": "Demo iPhone",
+      "transport": "wifi:127.0.0.1",
+      "transport_label": "Wi-Fi",
+      "online": true,
+      "verified": true,
+      "last_verified_at": 1730000000.0,
+      "model": "iPhone",
+      "system": "iOS 18",
+      "developer_mode": true,
+      "sideloaded_count": 2,
+      "sideloaded_limit": 3,
+      "profiles_count": 2,
+      "contents_at": 1730000000.0,
+      "apps": [
+        {
+          "bundle_id": "test.example.app",
+          "name": "Demo App",
+          "version": "1.0",
+          "build": "22",
+          "days_left": 0.6,
+          "managed": true,
+          "left_text": "14h",
+          "next_refresh_text": "2027-01-02 12:00",
+          "last_result": "ok",
+          "last_error": ""
+        },
+        {
+          "bundle_id": "test.external",
+          "name": "Other app",
+          "version": "1.1",
+          "days_left": 2,
+          "managed": false,
+          "last_error": "",
+          "build": "?",
+          "left_text": "14h",
+          "next_refresh_text": "2027-01-02 12:00",
+          "last_result": "ok"
+        }
+      ]
+    },
+    {
+      "udid": "device-2",
+      "name": "Another iPad",
+      "online": false,
+      "verified": false,
+      "last_verified_at": 1730000000.0,
+      "apps": [],
+      "transport": "",
+      "transport_label": ""
+    }
+  ],
+  "settings": {
+    "language": "system",
+    "renew_mode": "adaptive",
+    "apps_dir": "/Users/demo/MiLoadly/Apps",
+    "default_apps_dir": "/Users/demo/MiLoadly/Apps",
+    "renew_hour": null
+  }
+}

@@ -3,12 +3,20 @@ import AppKit
 import UniformTypeIdentifiers
 import Combine
 
+let miLoadlyLanguages = ["system", "ru", "en", "de", "es", "fr"]
+func resolvedLanguage(_ selected: String) -> String {
+    if selected != "system", miLoadlyLanguages.contains(selected) { return selected }
+    let preferred = Locale.preferredLanguages.first ?? "en"
+    let raw = preferred.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? "en"
+    return miLoadlyLanguages.contains(raw) && raw != "system" ? raw : "en"
+}
 func tr(_ value: String) -> String {
     let selected = ProcessInfo.processInfo.environment["MILOADLY_RENDER_LANG"] ?? UserDefaults.standard.string(forKey: "MiLoadlyUILanguage") ?? "system"
-    if selected != "system", let path = Bundle.main.path(forResource: selected, ofType: "lproj"), let bundle = Bundle(path: path) {
+    let language = resolvedLanguage(selected)
+    if let path = Bundle.main.path(forResource: language, ofType: "lproj"), let bundle = Bundle(path: path) {
         return bundle.localizedString(forKey: value, value: value, table: nil)
     }
-    return NSLocalizedString(value, comment: "MiLoadly")
+    return value
 }
 
 private func expiryText(_ days: Double?) -> String {
@@ -20,8 +28,8 @@ private func expiryText(_ days: Double?) -> String {
 }
 
 private struct ExplanationBadge: View {
-    let title: LocalizedStringKey
-    let explanation: LocalizedStringKey
+    let title: String
+    let explanation: String
     @State private var showsExplanation = false
     var body: some View {
         Button { showsExplanation.toggle() } label: {
@@ -32,14 +40,25 @@ private struct ExplanationBadge: View {
                 .padding(3)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(title)
+        .accessibilityLabel(tr(title))
         .popover(isPresented: $showsExplanation, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 9) {
-                Text(title).font(.system(size: 14, weight: .semibold))
-                Text(explanation).font(.system(size: 12)).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }.padding(16).frame(width: 290, alignment: .leading)
+            ExplanationContent(title: title, explanation: explanation)
         }
+    }
+}
+
+let certificateExplanation = "Сертификат — ключ разработчика для подписи. Один сертификат может подписывать много приложений. Apple ограничивает число активных сертификатов каждого типа; отзыв сертификата может нарушить работу подписанных им приложений."
+
+struct ExplanationContent: View {
+    let title: String
+    let explanation: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(tr(title)).font(.system(size: 14, weight: .semibold))
+            Text(tr(explanation)).font(.system(size: 12)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }.padding(16).frame(width: 310, alignment: .leading)
+            .background(Color(nsColor: .windowBackgroundColor))
     }
 }
 
@@ -147,12 +166,12 @@ struct ContentView: View {
                 Text("MiLoadly").font(.system(size: 18, weight: .semibold)).tracking(-0.5)
                 if client.busy { ProgressView().controlSize(.small) }
                 Spacer()
-                Toggle("Автопродление", isOn: autoRenew)
+                Toggle(tr("Автопродление"), isOn: autoRenew)
                     .toggleStyle(.switch).controlSize(.small)
                     .disabled(client.status == nil || client.busy)
-                    .help("Переподписывает установленную версию до окончания срока подписи, когда iPhone доступен")
+                    .help(tr("Переподписывает установленную версию до окончания срока подписи, когда iPhone доступен"))
                 HStack(spacing: 2) {
-                    Toggle("Обновление", isOn: autoUpdate)
+                    Toggle(tr("Обновление"), isOn: autoUpdate)
                         .toggleStyle(.switch).controlSize(.small)
                         .disabled(client.status == nil || client.busy)
                     ExplanationBadge(title: "Автоматическое обновление", explanation: "Если в папке IPA появится более новая версия или ты импортируешь её кнопкой «Добавить IPA», MiLoadly заменит уже установленную версию на доступном iPhone автоматически. Новые приложения всегда требуют подтверждения.")
@@ -162,9 +181,9 @@ struct ContentView: View {
                 }
                 .buttonStyle(.borderless)
                 .disabled(client.busy)
-                .help("Обновить состояние и лимиты")
+                .help(tr("Обновить состояние и лимиты"))
                 Button { showSettings.toggle() } label: { Image(systemName: "gearshape") }
-                    .buttonStyle(.borderless).help("Настройки").accessibilityLabel("Настройки")
+                    .buttonStyle(.borderless).help(tr("Настройки")).accessibilityLabel(tr("Настройки"))
                     .disabled(client.status?.settings == nil || client.busy)
                     .popover(isPresented: $showSettings, arrowEdge: .bottom) {
                         if let settings = client.status?.settings {
@@ -179,9 +198,9 @@ struct ContentView: View {
             if let status = client.status, !status.agent_running {
                 HStack(spacing: 8) {
                     Image(systemName: "clock.badge.exclamationmark").foregroundStyle(.orange)
-                    Text("Фоновое продление не включено").font(.system(size: 12, weight: .medium))
+                    Text(tr("Фоновое продление не включено")).font(.system(size: 12, weight: .medium))
                     Spacer()
-                    Button("Запустить агент") { client.enableAgent() }
+                    Button(tr("Запустить агент")) { client.enableAgent() }
                         .controlSize(.small).disabled(client.busy)
                 }.padding(.horizontal, 14).padding(.vertical, 6)
                 Divider()
@@ -230,9 +249,9 @@ struct ContentView: View {
     private var limitsSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Лимиты").font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary)
+                Text(tr("Лимиты")).font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary)
                 if let limits = client.status?.limits {
-                    Text(limits.is_free ? "Free Personal Team" : "Apple Developer Program")
+                    Text(tr(limits.is_free ? "Free Personal Team" : "Apple Developer Program"))
                         .font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
                         .padding(.horizontal, 7).padding(.vertical, 3)
                         .background(Color.primary.opacity(0.06), in: Capsule())
@@ -241,9 +260,9 @@ struct ContentView: View {
                 }
                 Spacer(minLength: 4)
                 if let limits = client.status?.limits {
-                    Text("обновлено \(timeString(limits.fetched_at))")
+                    Text(String.localizedStringWithFormat(tr("обновлено %@"), timeString(limits.fetched_at)))
                         .font(.system(size: 10.5)).foregroundStyle(.secondary)
-                    Button { showLimitDetails.toggle() } label: { Label("Подробности", systemImage: "list.bullet") }
+                    Button { showLimitDetails.toggle() } label: { Label(tr("Подробности"), systemImage: "list.bullet") }
                         .buttonStyle(.bordered).controlSize(.small)
                         .popover(isPresented: $showLimitDetails, arrowEdge: .bottom) {
                             ScrollView {
@@ -257,7 +276,7 @@ struct ContentView: View {
             if let limits = client.status?.limits {
                 HStack(alignment: .top, spacing: 8) {
                     limitCard(
-                        title: "Сертификаты", symbol: "checkmark.seal", explanation: "Сертификат — ключ разработчика для подписи. Один сертификат может подписывать много приложений. Apple ограничивает число активных сертификатов каждого типа; отзыв сертификата может нарушить работу подписанных им приложений.",
+                        title: "Сертификаты", symbol: "checkmark.seal", explanation: certificateExplanation,
                         active: limits.certificates.active, total: limits.certificates.limit,
                         subtitle: limits.certificates.by_type.map { "\($0.name) \($0.active)/\($0.limit)" }.joined(separator: " · ").isEmpty
                             ? String.localizedStringWithFormat(tr("активно %lld"), Int64(limits.certificates.active))
@@ -278,7 +297,7 @@ struct ContentView: View {
                     )
                 }
                 if let err = limits.error, !err.isEmpty {
-                    Text(err).font(.system(size: 11.5)).foregroundStyle(.orange)
+                    Text(tr(err)).font(.system(size: 11.5)).foregroundStyle(.orange)
                 }
             } else {
                 Text(tr(client.status?.login_needed == true ? "Войди в Apple ID, чтобы увидеть лимиты" : (client.busy ? "Считаем лимиты Apple ID…" : "Лимиты пока недоступны. Нажми ↻")))
@@ -287,11 +306,11 @@ struct ContentView: View {
         }
     }
 
-    private func limitCard(title: LocalizedStringKey, symbol: String, explanation: LocalizedStringKey, active: Int, total: Int, subtitle: String, color: Color) -> some View {
+    private func limitCard(title: String, symbol: String, explanation: String, active: Int, total: Int, subtitle: String, color: Color) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 Image(systemName: symbol).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-                Text(title).font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary)
+                Text(tr(title)).font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
                 ExplanationBadge(title: title, explanation: explanation)
             }
@@ -331,7 +350,7 @@ struct ContentView: View {
     private func limitsDetail(_ limits: MiLoadlyLimits) -> String {
         var rows: [String] = []
         for item in limits.devices.items {
-            rows.append("\(item.name)\(item.device_class.isEmpty ? "" : " (\(item.device_class))")\(item.expires_text.isEmpty ? "" : " — до \(item.expires_text)")")
+            rows.append("\(item.name)\(item.device_class.isEmpty ? "" : " (\(item.device_class))")\(item.expires_text.isEmpty ? "" : " — " + String.localizedStringWithFormat(tr("до %@"), item.expires_text))")
         }
         for item in limits.certificates.by_type {
             rows.append("\(item.name): \(item.active)/\(item.limit), " + String.localizedStringWithFormat(tr("свободно %lld"), Int64(item.free)))
@@ -345,20 +364,20 @@ struct ContentView: View {
     private var accountsSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Аккаунты").font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary)
+                Text(tr("Аккаунты")).font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary)
                 Spacer()
                 if let status = client.status, !status.accounts.isEmpty {
                     Button { client.openLoginInTerminal() } label: {
-                        Label("Добавить Apple ID", systemImage: "plus")
+                        Label(tr("Добавить Apple ID"), systemImage: "plus")
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .help("Добавить Apple ID")
+                    .help(tr("Добавить Apple ID"))
                 }
             }
             if let status = client.status {
                 if status.accounts.isEmpty {
-                    Button("Войти по Apple ID") { client.openLoginInTerminal() }
+                    Button(tr("Войти по Apple ID")) { client.openLoginInTerminal() }
                         .buttonStyle(.bordered)
                 } else {
                     VStack(spacing: 0) {
@@ -397,16 +416,16 @@ struct ContentView: View {
     private var appsSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Приложения").font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary)
+                Text(tr("Приложения")).font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary)
                 Spacer()
                 Button { client.revealQueue() } label: { Image(systemName: "folder") }
-                    .buttonStyle(.borderless).help("Открыть папку IPA")
+                    .buttonStyle(.borderless).help(tr("Открыть папку IPA"))
                 Button { chooseIPA() } label: {
-                    Label("Добавить IPA", systemImage: "plus")
+                    Label(tr("Добавить IPA"), systemImage: "plus")
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                .help("Добавить IPA")
+                .help(tr("Добавить IPA"))
                 .disabled(client.busy)
             }
             if let status = client.status {
@@ -414,7 +433,7 @@ struct ContentView: View {
                     Button { chooseIPA() } label: {
                         VStack(spacing: 6) {
                             Image(systemName: "arrow.down.doc").font(.system(size: 22)).foregroundStyle(.secondary)
-                            Text("Перетащи IPA сюда или выбери файл").font(.system(size: 12))
+                            Text(tr("Перетащи IPA сюда или выбери файл")).font(.system(size: 12))
                         }.frame(maxWidth: .infinity).padding(.vertical, 16)
                             .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(Color.primary.opacity(0.16), style: StrokeStyle(lineWidth: 1, dash: [4, 4])) }
                     }.buttonStyle(.plain).disabled(client.busy)
@@ -428,8 +447,8 @@ struct ContentView: View {
                 }
                 HStack(spacing: 10) {
                     if !status.devices.isEmpty {
-                        Picker("Устройство", selection: $client.selectedDevice) {
-                            Text("Выбери iPhone").tag(String?.none)
+                        Picker(tr("Устройство"), selection: $client.selectedDevice) {
+                            Text(tr("Выбери iPhone")).tag(String?.none)
                             ForEach(status.devices) { device in
                                 Text(device.name + (device.online ? "" : " (" + tr("не на связи") + ")")).tag(Optional(device.udid))
                             }
@@ -439,7 +458,7 @@ struct ContentView: View {
                     Button {
                         client.installSelected()
                     } label: {
-                        Label("Установить (\(client.selected.count))", systemImage: "arrow.down.circle.fill")
+                        Label(String.localizedStringWithFormat(tr("Установить (%lld)"), Int64(client.selected.count)), systemImage: "arrow.down.circle.fill")
                     }
                     .buttonStyle(.borderedProminent).controlSize(.small)
                     .disabled(client.selected.isEmpty || client.busy || (status.devices.count > 1 && client.selectedDevice == nil))
@@ -490,7 +509,7 @@ struct ContentView: View {
         .background(client.selected.contains(app.bundle_id) ? Color.accentColor.opacity(0.045) : Color.clear)
         .contextMenu {
             if app.pending != nil {
-                Button("Отложить обновление") { client.dismiss(app.bundle_id) }
+                Button(tr("Отложить обновление")) { client.dismiss(app.bundle_id) }
             }
         }
     }
@@ -506,13 +525,13 @@ struct ContentView: View {
     private var devicesSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Устройства").font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary)
+                Text(tr("Устройства")).font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary)
                 Spacer()
                 if hasInstalledApps {
                     Button {
                         client.renewNow()
                     } label: {
-                        Label("Продлить сейчас", systemImage: "arrow.triangle.2.circlepath")
+                        Label(tr("Продлить сейчас"), systemImage: "arrow.triangle.2.circlepath")
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -521,7 +540,7 @@ struct ContentView: View {
             }
             if let status = client.status {
                 if status.devices.isEmpty {
-                    Text("Нет устройств").font(.system(size: 12)).foregroundStyle(.secondary)
+                    Text(tr("Нет устройств")).font(.system(size: 12)).foregroundStyle(.secondary)
                 } else {
                     LazyVStack(spacing: 8) {
                         ForEach(status.devices) { device in
@@ -543,20 +562,20 @@ struct ContentView: View {
                 }.frame(width: 30, height: 30)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(device.name).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
-                    if !device.online { Text("Не на связи").font(.system(size: 10.5)).foregroundStyle(.secondary) }
-                    else if device.verified == false { Text("Последние известные данные").font(.system(size: 10.5)).foregroundStyle(.orange).lineLimit(1) }
+                    if !device.online { Text(tr("Не на связи")).font(.system(size: 10.5)).foregroundStyle(.secondary) }
+                    else if device.verified == false { Text(tr("Последние известные данные")).font(.system(size: 10.5)).foregroundStyle(.orange).lineLimit(1) }
                     else {
                         let details = [device.transport.hasPrefix("wifi") ? "Wi-Fi" : "USB", device.model ?? "", device.system ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
                         Text(details).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 Spacer(minLength: 0)
-                if device.developer_mode == false && device.online { Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).help("На iPhone выключен режим разработчика") }
+                if device.developer_mode == false && device.online { Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).help(tr("На iPhone выключен режим разработчика")) }
                 if let count = device.sideloaded_count {
                     Text(limitValue(count, device.sideloaded_limit ?? 0))
                         .font(.system(size: 11, weight: .semibold)).monospacedDigit()
                         .foregroundStyle(device.sideloaded_limit == 3 && count >= 3 ? Color.orange : Color.secondary)
-                        .help("Установленные приложения")
+                        .help(tr("Установленные приложения"))
                 }
             }
             if !device.apps.isEmpty { Divider() }
@@ -571,7 +590,7 @@ struct ContentView: View {
                     Text(app.name).font(.system(size: 12)).lineLimit(1)
                     Text(app.version).font(.system(size: 11.5)).foregroundStyle(.secondary)
                     if app.managed == false {
-                        Text("с телефона").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                        Text(tr("с телефона")).font(.system(size: 10.5)).foregroundStyle(.secondary)
                     }
                     Spacer()
                     if !app.left_text.isEmpty {
@@ -588,8 +607,8 @@ struct ContentView: View {
         .modifier(Surface())
     }
 
-    private func statusPill(_ title: LocalizedStringKey, color: Color) -> some View {
-        Text(title).font(.system(size: 10.5, weight: .medium))
+    private func statusPill(_ title: String, color: Color) -> some View {
+        Text(tr(title)).font(.system(size: 10.5, weight: .medium))
             .foregroundStyle(color).padding(.horizontal, 7).padding(.vertical, 3)
             .background(color.opacity(0.12), in: Capsule())
             .lineLimit(1)
@@ -604,7 +623,7 @@ struct ContentView: View {
             lines.append(String.localizedStringWithFormat(tr("Следующее продление: %@"), app.next_refresh_text))
         }
         if !app.last_error.isEmpty {
-            lines.append(String.localizedStringWithFormat(tr("Ошибка: %@"), app.last_error))
+            lines.append(String.localizedStringWithFormat(tr("Ошибка: %@"), tr(app.last_error)))
         }
         return lines.joined(separator: "\n")
     }

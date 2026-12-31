@@ -18,7 +18,9 @@ struct SmokeRender {
         let lang = ProcessInfo.processInfo.environment["MILOADLY_RENDER_LANG"] ?? "ru"
         let isSettings = ProcessInfo.processInfo.environment["MILOADLY_RENDER_SETTINGS"] == "1"
         let preview: AnyView
-        if isSettings, let settings = status.settings { preview = AnyView(SettingsPanel(settings: settings, close: {})) }
+        if ProcessInfo.processInfo.environment["MILOADLY_RENDER_HELP"] == "1" {
+            preview = AnyView(ExplanationContent(title: "Сертификаты", explanation: certificateExplanation))
+        } else if isSettings, let settings = status.settings { preview = AnyView(SettingsPanel(settings: settings, close: {})) }
         else { preview = AnyView(ContentView()) }
         let content = preview.environmentObject(client)
             .environment(\.locale, Locale(identifier: lang))

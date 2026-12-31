@@ -1,5 +1,6 @@
 use crate::{
     backend::{self, Runtime, VERSION},
+    i18n::{backend_text, tr, Lang, CHOICES},
     model::{self, Device, Limits, Release, Settings, Status, WatchedApp},
 };
 use eframe::egui::{
@@ -82,7 +83,7 @@ enum Event {
 pub struct MiLoadly {
     runtime: Runtime,
     fixture: bool,
-    ru: bool,
+    ru: Lang,
     settings: Settings,
     settings_modal: bool,
     dark: bool,
@@ -102,24 +103,6 @@ pub struct MiLoadly {
     logout_confirm: bool,
     icons: HashMap<String, Option<TextureHandle>>,
     pending_drop: Vec<PathBuf>,
-}
-
-fn tr(ru: bool, english: &'static str, russian: &'static str) -> &'static str {
-    if ru {
-        russian
-    } else {
-        english
-    }
-}
-fn russian_locale() -> bool {
-    sys_locale::get_locale().is_some_and(|s| s.to_lowercase().starts_with("ru"))
-}
-fn preferred_russian(language: &str) -> bool {
-    match language {
-        "ru" => true,
-        "en" => false,
-        _ => russian_locale(),
-    }
 }
 
 fn style(ctx: &egui::Context, dark: bool) {
@@ -181,7 +164,7 @@ impl MiLoadly {
         let mut app = Self {
             runtime,
             fixture: fixture.is_some(),
-            ru: russian_locale(),
+            ru: Lang::preferred("system"),
             settings: Settings::default(),
             settings_modal: false,
             dark,
@@ -306,7 +289,7 @@ impl MiLoadly {
     }
 
     fn apply_settings(&mut self, settings: Settings) {
-        self.ru = preferred_russian(&settings.language);
+        self.ru = Lang::preferred(&settings.language);
         self.settings = settings;
     }
 
@@ -478,7 +461,7 @@ impl MiLoadly {
                     match result {
                         Ok(settings) => self.apply_settings(settings),
                         Err(error) => {
-                            self.ru = preferred_russian(&self.settings.language);
+                            self.ru = Lang::preferred(&self.settings.language);
                             self.message = Some((error, true));
                         }
                     }
@@ -696,7 +679,11 @@ impl MiLoadly {
             .id_salt("quota-details")
             .show(ui, |ui| quota_details(ui, l, self.ru, p));
             if let Some(error) = l.error.as_ref().filter(|s| !s.is_empty()) {
-                ui.label(RichText::new(error).size(11.5).color(p.warn));
+                ui.label(
+                    RichText::new(backend_text(self.ru, error))
+                        .size(11.5)
+                        .color(p.warn),
+                );
             }
         }
     }
@@ -1038,7 +1025,7 @@ impl MiLoadly {
                                         self.idle(),
                                         Button::new(self.t("Dismiss", "Отложить")),
                                     )
-                                    .on_hover_text(&pending.reason)
+                                    .on_hover_text(backend_text(self.ru, &pending.reason))
                                     .clicked()
                                 {
                                     self.action(
@@ -1162,7 +1149,7 @@ impl MiLoadly {
                         } else if device.transport.starts_with("usb") {
                             "USB"
                         } else {
-                            device.transport_label.as_str()
+                            backend_text(self.ru, &device.transport_label)
                         };
                         ui.label(RichText::new(transport).size(11.5).color(p.soft));
                     }
@@ -1271,7 +1258,11 @@ impl MiLoadly {
                     });
                 });
                 if !app.last_error.is_empty() {
-                    ui.label(RichText::new(&app.last_error).size(11.5).color(p.warn));
+                    ui.label(
+                        RichText::new(backend_text(self.ru, &app.last_error))
+                            .size(11.5)
+                            .color(p.warn),
+                    );
                 }
             }
         });
@@ -1365,7 +1356,7 @@ impl MiLoadly {
                             .width(165.0)
                             .selected_text(language_name(&language, self.ru))
                             .show_ui(ui, |ui| {
-                                for choice in ["system", "ru", "en"] {
+                                for &choice in CHOICES {
                                     ui.selectable_value(&mut language, choice.into(), language_name(choice, self.ru));
                                 }
                             });
@@ -1426,7 +1417,7 @@ impl MiLoadly {
             self.settings_modal = false;
         }
         if language != settings.language {
-            self.ru = preferred_russian(&language);
+            self.ru = Lang::preferred(&language);
             self.change_settings(ctx, backend::words(&["--language", &language]));
         } else if mode != settings.renew_mode {
             self.change_settings(ctx, backend::words(&["--renew-mode", &mode]));
@@ -1582,7 +1573,7 @@ impl MiLoadly {
                         );
                         ui.add(
                             egui::Label::new(
-                                RichText::new(message)
+                                RichText::new(backend_text(self.ru, &message))
                                     .color(if error { p.bad } else { p.soft })
                                     .size(12.0),
                             )
@@ -1668,15 +1659,18 @@ impl eframe::App for MiLoadly {
     }
 }
 
-fn language_name(value: &str, ru: bool) -> &'static str {
+fn language_name(value: &str, ru: Lang) -> &'static str {
     match value {
         "ru" => "Русский",
         "en" => "English",
+        "de" => "Deutsch",
+        "es" => "Español",
+        "fr" => "Français",
         _ => tr(ru, "System", "Системный"),
     }
 }
 
-fn renew_mode_name(value: &str, ru: bool) -> &'static str {
+fn renew_mode_name(value: &str, ru: Lang) -> &'static str {
     match value {
         "daily" => tr(ru, "Daily", "Ежедневно"),
         "before_3_days" => tr(ru, "3 days before expiration", "За 3 дня до истечения"),
@@ -1684,7 +1678,7 @@ fn renew_mode_name(value: &str, ru: bool) -> &'static str {
         _ => tr(ru, "Adaptive", "Адаптивно"),
     }
 }
-fn hour_name(value: Option<u8>, ru: bool) -> String {
+fn hour_name(value: Option<u8>, ru: Lang) -> String {
     value.map_or_else(
         || tr(ru, "Any time", "Любое время").into(),
         |n| format!("{n:02}:00"),
@@ -1819,7 +1813,7 @@ fn progress(ui: &mut egui::Ui, fraction: Option<f32>, tint: Color32, p: Palette)
         ui.painter().rect_filled(fill, CornerRadius::same(3), tint);
     }
 }
-fn quota_details(ui: &mut egui::Ui, limits: &Limits, ru: bool, p: Palette) {
+fn quota_details(ui: &mut egui::Ui, limits: &Limits, ru: Lang, p: Palette) {
     for t in &limits.certificates.by_type {
         ui.label(
             RichText::new(format!("{}: {}/{}", t.name, t.active, t.limit))
@@ -1861,7 +1855,7 @@ fn now() -> f64 {
         .unwrap_or_default()
         .as_secs_f64()
 }
-fn age(timestamp: f64, ru: bool) -> String {
+fn age(timestamp: f64, ru: Lang) -> String {
     let seconds = (now() - timestamp).max(0.0) as u64;
     if seconds < 60 {
         tr(ru, "just now", "только что").into()
@@ -1890,7 +1884,7 @@ mod tests {
     #[test]
     fn headless_render_light_dark_ru_en_min_and_large() {
         for dark in [false, true] {
-            for ru in [false, true] {
+            for ru in [Lang::En, Lang::Ru, Lang::De, Lang::Es, Lang::Fr] {
                 for width in [650.0, 1000.0] {
                     let ctx = egui::Context::default();
                     ctx.set_visuals(if dark {
@@ -1918,7 +1912,13 @@ mod tests {
     }
     #[test]
     fn headless_settings_dialog_and_language_follow_status() {
-        for (ru, language) in [(false, "en"), (true, "ru")] {
+        for (ru, language) in [
+            (Lang::En, "en"),
+            (Lang::Ru, "ru"),
+            (Lang::De, "de"),
+            (Lang::Es, "es"),
+            (Lang::Fr, "fr"),
+        ] {
             let ctx = egui::Context::default();
             let mut status = full();
             status.settings = Some(Settings {

@@ -77,7 +77,7 @@ cat > "$contents/Info.plist" <<PLIST
 <dict>
   <key>CFBundleName</key><string>MiLoadly</string>
   <key>CFBundleDevelopmentRegion</key><string>ru</string>
-  <key>CFBundleLocalizations</key><array><string>ru</string><string>en</string></array>
+  <key>CFBundleLocalizations</key><array><string>ru</string><string>en</string><string>de</string><string>es</string><string>fr</string></array>
   <key>CFBundleDisplayName</key><string>MiLoadly</string>
   <key>CFBundleIdentifier</key><string>ru.mihaliks.miloadly</string>
   <key>CFBundleExecutable</key><string>MiLoadly</string>
@@ -85,7 +85,7 @@ cat > "$contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$short_version</string>
   <key>MiLoadlyReleaseVersion</key><string>$version</string>
-  <key>CFBundleVersion</key><string>6</string>
+  <key>CFBundleVersion</key><string>7</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>

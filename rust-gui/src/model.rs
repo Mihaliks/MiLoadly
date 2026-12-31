@@ -172,30 +172,30 @@ pub struct Release {
     pub release_url: String,
 }
 
-pub fn expiry(days: Option<f64>, ru: bool) -> String {
+pub fn expiry(days: Option<f64>, ru: crate::i18n::Lang) -> String {
     let Some(days) = days.filter(|n| n.is_finite()) else {
         return "—".to_owned();
     };
     if days <= 0.0 {
-        return if ru { "Срок истёк" } else { "Expired" }.into();
+        return crate::i18n::tr(ru, "Expired", "Срок истёк").into();
     }
     if days < 1.0 / 24.0 {
         format!(
             "{} {}",
             (days * 1440.0).ceil() as u64,
-            if ru { "мин" } else { "min" }
+            crate::i18n::tr(ru, "min", "мин")
         )
     } else if days < 1.0 {
         format!(
             "{} {}",
             (days * 24.0).ceil() as u64,
-            if ru { "ч" } else { "h" }
+            crate::i18n::tr(ru, "h", "ч")
         )
     } else {
         format!(
             "{} {}",
             days.floor() as u64,
-            if ru { "дн." } else { "days" }
+            crate::i18n::tr(ru, "days", "дн.")
         )
     }
 }
@@ -260,11 +260,11 @@ mod tests {
     }
     #[test]
     fn expiry_handles_unknown_expired_and_fractional_days() {
-        assert_eq!(expiry(None, false), "—");
-        assert_eq!(expiry(Some(-1.0), false), "Expired");
-        assert_eq!(expiry(Some(0.5), false), "12 h");
-        assert_eq!(expiry(Some(2.4), true), "2 дн.");
-        assert_eq!(expiry(Some(f64::NAN), false), "—");
+        assert_eq!(expiry(None, crate::i18n::Lang::En), "—");
+        assert_eq!(expiry(Some(-1.0), crate::i18n::Lang::En), "Expired");
+        assert_eq!(expiry(Some(0.5), crate::i18n::Lang::En), "12 h");
+        assert_eq!(expiry(Some(2.4), crate::i18n::Lang::Ru), "2 дн.");
+        assert_eq!(expiry(Some(f64::NAN), crate::i18n::Lang::En), "—");
     }
     #[test]
     fn release_offer_contract() {

@@ -38,6 +38,9 @@ fn settings_json(c: &Config, s: &V) -> V {
     let lang = match txt(&v["language"]) {
         "ru" => "ru",
         "en" => "en",
+        "de" => "de",
+        "es" => "es",
+        "fr" => "fr",
         _ => "system",
     };
     let mode = match txt(&v["renew_mode"]) {
@@ -162,8 +165,8 @@ fn patch_settings(c: &Config, s: &mut V, args: &[String]) -> Result<V> {
             "--language" => {
                 let v = args.get(i).context("Missing language")?;
                 i += 1;
-                if !matches!(v.as_str(), "system" | "ru" | "en") {
-                    bail!("Language must be system, ru or en")
+                if !matches!(v.as_str(), "system" | "ru" | "en" | "de" | "es" | "fr") {
+                    bail!("Language must be system, ru, en, de, es or fr")
                 }
                 next["language"] = json!(v);
             }
@@ -1939,7 +1942,7 @@ fn run_cli() -> Result<i32> {
     }
     if cmd == "--help" || cmd == "-h" {
         println!(
-            "miloadly [status --json --refresh | settings --json [--language system|ru|en] [--renew-mode adaptive|daily|before_3_days|before_1_day] [--renew-hour 0..23|none] [--apps-dir PATH|--reset-apps-dir] | limits --json | add FILES... | install/approve APP [--device UDID] | pending | dismiss APP | renew [APP] | auto-renew on/off | auto-update on/off | switch EMAIL | login [-u EMAIL] | logout | setup | agent [--once] | run | apps ]"
+            "miloadly [status --json --refresh | settings --json [--language system|ru|en|de|es|fr] [--renew-mode adaptive|daily|before_3_days|before_1_day] [--renew-hour 0..23|none] [--apps-dir PATH|--reset-apps-dir] | limits --json | add FILES... | install/approve APP [--device UDID] | pending | dismiss APP | renew [APP] | auto-renew on/off | auto-update on/off | switch EMAIL | login [-u EMAIL] | logout | setup | agent [--once] | run | apps ]"
         );
         return Ok(0);
     }
@@ -2255,7 +2258,7 @@ mod tests {
     fn settings_patch_is_atomic_and_recomputes_due_without_install() {
         let (_home, c) = config();
         let mut s = c.load().unwrap();
-        let t = now();
+        let t = now().floor();
         let anchor = t - 2. * DAY;
         let expiry = t + 10. * DAY;
         s["auto_renew"] = json!(false);

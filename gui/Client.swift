@@ -30,7 +30,7 @@ final class MiLoadlyClient: ObservableObject {
     @Published var autoRenew = true
     @Published var autoUpdate = false
     @Published private(set) var uiLanguage = UserDefaults.standard.string(forKey: "MiLoadlyUILanguage") ?? "system"
-    var uiLocale: Locale { uiLanguage == "system" ? .current : Locale(identifier: uiLanguage) }
+    var uiLocale: Locale { Locale(identifier: resolvedLanguage(uiLanguage)) }
 
     private var initialisedSelection = false
     private var refreshing = false
@@ -97,7 +97,7 @@ final class MiLoadlyClient: ObservableObject {
 
     private func applyStatus(_ decoded: MiLoadlyStatus) {
         if status != decoded { status = decoded }
-        if let lang = decoded.settings?.language, ["system", "ru", "en"].contains(lang), lang != uiLanguage {
+        if let lang = decoded.settings?.language, miLoadlyLanguages.contains(lang), lang != uiLanguage {
             uiLanguage = lang
             if !fixtureMode { UserDefaults.standard.set(lang, forKey: "MiLoadlyUILanguage") }
         }

@@ -4,6 +4,7 @@
 )]
 #![allow(non_snake_case)]
 mod backend;
+mod i18n;
 mod model;
 mod ui;
 

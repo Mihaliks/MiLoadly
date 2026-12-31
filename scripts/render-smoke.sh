@@ -10,7 +10,7 @@ ditto gui/Resources "$bundle/Resources"
 cat > "$bundle/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>CFBundleExecutable</key><string>render</string><key>CFBundleIdentifier</key><string>ru.mihaliks.miloadly.synthetic-render</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleDevelopmentRegion</key><string>ru</string><key>CFBundleLocalizations</key><array><string>ru</string><string>en</string></array></dict></plist>
+<plist version="1.0"><dict><key>CFBundleExecutable</key><string>render</string><key>CFBundleIdentifier</key><string>ru.mihaliks.miloadly.synthetic-render</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleDevelopmentRegion</key><string>ru</string><key>CFBundleLocalizations</key><array><string>ru</string><string>en</string><string>de</string><string>es</string><string>fr</string></array></dict></plist>
 PLIST
 swiftc -parse-as-library -O -swift-version 5 -framework AppKit -framework SwiftUI \
   gui/Models.swift gui/Client.swift gui/Views.swift gui/SettingsPanel.swift gui/SmokeRender.swift -o "$bundle/MacOS/render"

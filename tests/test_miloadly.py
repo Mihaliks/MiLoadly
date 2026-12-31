@@ -247,6 +247,16 @@ class MiLoadlyFlowTests(unittest.TestCase):
         self.assertTrue(old.exists()); self.assertEqual(len(list(custom.glob("*.ipa"))), 1)
         self.assertEqual(len(self.engine_calls()), 0)
 
+    def test_all_ui_languages_persist_through_status(self):
+        for language in ("ru", "en", "de", "es", "fr", "system"):
+            result = self.run_miloadly("settings", "--language", language, "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["language"], language)
+            state = json.loads(self.run_miloadly("status", "--json").stdout)
+            self.assertEqual(state["settings"]["language"], language)
+        self.assertNotEqual(self.run_miloadly("settings", "--language", "xx").returncode, 0)
+        self.assertEqual(len(self.engine_calls()), 0)
+
     def test_settings_renewal_schedule_does_not_sign_or_enable_renewal(self):
         make_ipa(self.apps / "Demo.ipa", BID, "1.0")
         self.assertEqual(self.run_miloadly("install", BID).returncode, 0)

@@ -17,7 +17,7 @@ private struct ReleaseInfo: Decodable, Identifiable {
     @Published fileprivate var failure = false
     @Published fileprivate var downloading = false
     private var checked = false
-    private let current = Bundle.main.object(forInfoDictionaryKey: "MiLoadlyReleaseVersion") as? String ?? "0.5.0-beta.3"
+    private let current = Bundle.main.object(forInfoDictionaryKey: "MiLoadlyReleaseVersion") as? String ?? "0.5.0-beta.4"
     private var helper: URL? { Bundle.main.resourceURL?.appendingPathComponent("backend/miloadly-updater") }
 
     private nonisolated static func run(helper: URL, args: [String]) throws -> Data {
@@ -64,14 +64,14 @@ struct ReleaseAwareView<Content: View>: View {
         content
             .onAppear { watcher.check() }
             .alert(item: $watcher.offer) { release in
-                Alert(title: Text("Доступно обновление"),
-                      message: Text("Версия \(release.version) будет загружена из официального релиза GitHub."),
-                      primaryButton: .default(Text("Обновить")) { watcher.install(release) },
-                      secondaryButton: .cancel(Text("Позже")))
+                Alert(title: Text(tr("Доступно обновление")),
+                      message: Text(String.localizedStringWithFormat(tr("Версия %@ будет загружена из официального релиза GitHub."), release.version)),
+                      primaryButton: .default(Text(tr("Обновить"))) { watcher.install(release) },
+                      secondaryButton: .cancel(Text(tr("Позже"))))
             }
             .overlay(alignment: .bottom) {
                 if watcher.downloading {
-                    HStack { ProgressView().controlSize(.small); Text("Обновление загружается…") }
+                    HStack { ProgressView().controlSize(.small); Text(tr("Обновление загружается…")) }
                         .padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10)).padding()
                 }
             }
@@ -79,8 +79,8 @@ struct ReleaseAwareView<Content: View>: View {
                 if watcher.failure {
                     HStack {
                         Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-                        Text("Не удалось подготовить обновление")
-                        Button("OK") { watcher.failure = false }
+                        Text(tr("Не удалось подготовить обновление"))
+                        Button(tr("OK")) { watcher.failure = false }
                     }.padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10)).padding()
                 }
             }
