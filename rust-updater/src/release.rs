@@ -18,9 +18,18 @@ const RELEASES_API: &str = "https://api.github.com/repos/Mihaliks/MiLoadly/relea
 const RELEASES_PER_PAGE: usize = 50;
 const RELEASES_MAX_PAGES: usize = 4;
 const REPO: &str = "https://github.com/Mihaliks/MiLoadly";
+const POLICY_BASE: &str = "https://services.mihaliks.ru/api/v1/policy/miloadly";
 const META_MAX: u64 = 2 * 1024 * 1024;
 const CHECKSUM_MAX: u64 = 8192;
+const POLICY_MAX: u64 = 16 * 1024;
 pub const DOWNLOAD_MAX: u64 = 300 * 1024 * 1024;
+
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+struct UpdatePolicy {
+    version: String,
+    #[serde(default)]
+    minimum: String,
+}
 
 #[derive(Deserialize, Debug)]
 struct Release {
@@ -45,6 +54,7 @@ pub struct Offer {
     pub bytes: u64,
     pub sha256: String,
     pub release_url: String,
+    pub mandatory: bool,
     #[serde(skip)]
     download_url: String,
 }
@@ -68,6 +78,68 @@ fn platform(os: &str, arch: &str) -> Option<(&'static str, &'static str, &'stati
         "linux" => Some(("linux", arch, "tar.gz")),
         _ => None,
     }
+}
+fn policy_platform(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("macos", "aarch64") => Some("macos-arm64"),
+        ("macos", "x86_64") => Some("macos-x64"),
+        ("windows", "x86_64") => Some("windows-x64"),
+        ("linux", "x86_64") => Some("linux-x64"),
+        _ => None,
+    }
+}
+fn policy_url(os: &str, arch: &str) -> Option<String> {
+    policy_platform(os, arch).map(|platform| format!("{POLICY_BASE}/{platform}"))
+}
+fn parse_policy(bytes: &[u8]) -> Option<UpdatePolicy> {
+    if bytes.len() as u64 > POLICY_MAX {
+        return None;
+    }
+    let policy: UpdatePolicy = serde_json::from_slice(bytes).ok()?;
+    let offered = version(policy.version.trim()).ok()?;
+    if !offered.build.is_empty() {
+        return None;
+    }
+    let minimum = policy.minimum.trim();
+    if !minimum.is_empty() && !version(minimum).ok()?.build.is_empty() {
+        return None;
+    }
+    Some(policy)
+}
+// A policy can only make an update mandatory when it confirms the exact GitHub offer and the
+// installed version is older than a non-empty minimum that the offer satisfies.
+fn is_mandatory(current: &Version, offer: &Offer, policy: &UpdatePolicy) -> bool {
+    let Ok(offered) = version(&offer.version) else {
+        return false;
+    };
+    let Ok(policy_version) = version(policy.version.trim()) else {
+        return false;
+    };
+    if !offered.build.is_empty()
+        || !policy_version.build.is_empty()
+        || offered != policy_version
+    {
+        return false;
+    }
+    let minimum_text = policy.minimum.trim();
+    if minimum_text.is_empty() {
+        return false;
+    }
+    let Ok(minimum) = version(minimum_text) else {
+        return false;
+    };
+    if !minimum.build.is_empty() {
+        return false;
+    }
+    current.cmp_precedence(&minimum).is_lt() && minimum.cmp_precedence(&offered).is_le()
+}
+fn apply_policy(offer: Option<Offer>, current: &Version, policy: Option<UpdatePolicy>) -> Option<Offer> {
+    offer.map(|mut offer| {
+        if let Some(policy) = policy.as_ref() {
+            offer.mandatory = is_mandatory(current, &offer, policy);
+        }
+        offer
+    })
 }
 fn asset_name(v: &Version, os: &str, arch: &str) -> Option<String> {
     let (os, arch, ext) = platform(os, arch)?;
@@ -232,6 +304,7 @@ fn offer_from_release(
         bytes: asset.size,
         sha256: digest,
         release_url: format!("{REPO}/releases/tag/{}", release.tag_name),
+        mandatory: false,
         download_url: asset.browser_download_url.clone(),
     }))
 }
@@ -320,8 +393,28 @@ fn lookup(current: &Version, confirmed: Option<&Version>) -> Result<Option<Offer
     )
 }
 
+fn fetch_policy(os: &str, arch: &str) -> Option<UpdatePolicy> {
+    let url = policy_url(os, arch)?;
+    let client = Client::builder()
+        .user_agent("MiLoadly-Updater/1.0")
+        .connect_timeout(Duration::from_secs(4))
+        .timeout(Duration::from_secs(8))
+        .redirect(Policy::none())
+        .build()
+        .ok()?;
+    let response = client.get(url).send().ok()?.error_for_status().ok()?;
+    let bytes = bounded_bytes(response, POLICY_MAX).ok()?;
+    parse_policy(&bytes)
+}
+
 pub fn available(current: &Version) -> Result<Option<Offer>> {
-    lookup(current, None)
+    let offer = lookup(current, None)?;
+    if offer.is_none() {
+        return Ok(None);
+    }
+    // Policy outages or malformed responses leave the ordinary GitHub update behavior intact.
+    let policy = fetch_policy(std::env::consts::OS, std::env::consts::ARCH);
+    Ok(apply_policy(offer, current, policy))
 }
 
 pub fn confirmed(current: &Version, offered: &Version) -> Result<Option<Offer>> {
@@ -642,5 +735,144 @@ mod tests {
         assert_eq!(output, b"abc");
         assert!(copy_verify(&b"xyz"[..], Vec::new(), 3, &hash).is_err());
         assert!(copy_verify(&b"abcde"[..], Vec::new(), 3, &hash).is_err());
+    }
+    #[test]
+    fn policy_urls_cover_supported_platforms() {
+        assert_eq!(
+            policy_url("macos", "aarch64").as_deref(),
+            Some("https://services.mihaliks.ru/api/v1/policy/miloadly/macos-arm64")
+        );
+        assert_eq!(
+            policy_url("macos", "x86_64").as_deref(),
+            Some("https://services.mihaliks.ru/api/v1/policy/miloadly/macos-x64")
+        );
+        assert_eq!(
+            policy_url("windows", "x86_64").as_deref(),
+            Some("https://services.mihaliks.ru/api/v1/policy/miloadly/windows-x64")
+        );
+        assert_eq!(
+            policy_url("linux", "x86_64").as_deref(),
+            Some("https://services.mihaliks.ru/api/v1/policy/miloadly/linux-x64")
+        );
+        assert!(policy_url("linux", "aarch64").is_none());
+        assert!(policy_url("windows", "aarch64").is_none());
+    }
+    #[test]
+    fn policy_parsing_accepts_empty_minimum_and_rejects_invalid_versions() {
+        let empty = parse_policy(br#"{"version":"0.5.0-beta.5","minimum":""}"#).unwrap();
+        assert_eq!(empty.version, "0.5.0-beta.5");
+        assert!(empty.minimum.is_empty());
+        assert!(parse_policy(br#"{"version":"0.5.0-beta.5"}"#).is_some());
+        assert!(parse_policy(br#"{"version":"0.5.0-beta.5","minimum":"0.5.0"}"#).is_some());
+        assert!(parse_policy(b"not json").is_none());
+        assert!(parse_policy(br#"{"version":"bad","minimum":""}"#).is_none());
+        assert!(parse_policy(br#"{"version":"0.5.0-beta.5","minimum":"bad"}"#).is_none());
+        assert!(parse_policy(br#"{"version":"0.5.0+build","minimum":""}"#).is_none());
+        assert!(parse_policy(br#"{"version":"0.5.0-beta.5","minimum":"0.5.0+1"}"#).is_none());
+        assert!(parse_policy(br#"{"version":"0.5.0-beta.5","minimum":""}"#).is_some());
+    }
+    fn beta5_offer(current: &Version) -> Offer {
+        offer_from_release(
+            mac_release("v0.5.0-beta.5"),
+            current,
+            "macos",
+            "aarch64",
+            |_| unreachable!(),
+        )
+        .unwrap()
+        .unwrap()
+    }
+    #[test]
+    fn mandatory_requires_current_below_minimum_within_matching_offer() {
+        let current = version("0.5.0-beta.4").unwrap();
+        let offer = beta5_offer(&current);
+        let policy = |version: &str, minimum: &str| UpdatePolicy {
+            version: version.into(),
+            minimum: minimum.into(),
+        };
+        assert!(is_mandatory(
+            &current,
+            &offer,
+            &policy("0.5.0-beta.5", "0.5.0-beta.5")
+        ));
+        assert!(!is_mandatory(
+            &current,
+            &offer,
+            &policy("0.5.0-beta.5", "0.5.0-beta.3")
+        ));
+        assert!(!is_mandatory(
+            &current,
+            &offer,
+            &policy("0.5.0-beta.5", "0.5.0-beta.4")
+        ));
+        assert!(!is_mandatory(
+            &current,
+            &offer,
+            &policy("0.5.0-beta.5", "")
+        ));
+        assert!(is_mandatory(
+            &current,
+            &offer,
+            &policy("0.5.0-beta.5", " 0.5.0-beta.5 ")
+        ));
+        assert!(!is_mandatory(
+            &current,
+            &offer,
+            &policy("0.5.0-beta.4", "0.5.0-beta.4")
+        ));
+        assert!(!is_mandatory(
+            &current,
+            &offer,
+            &policy("0.5.0-beta.5", "0.5.0-beta.6")
+        ));
+        assert!(!is_mandatory(
+            &current,
+            &offer,
+            &policy("0.5.0-beta.5", "0.5.0")
+        ));
+        assert!(!is_mandatory(
+            &current,
+            &offer,
+            &policy("0.5.0-beta.6", "0.5.0-beta.5")
+        ));
+        let equal = version("0.5.0-beta.5").unwrap();
+        assert!(!is_mandatory(
+            &equal,
+            &offer,
+            &policy("0.5.0-beta.5", "0.5.0-beta.5")
+        ));
+        let older = version("0.5.0-beta.3").unwrap();
+        assert!(is_mandatory(
+            &older,
+            &offer,
+            &policy("0.5.0-beta.5", "0.5.0-beta.4")
+        ));
+        assert!(is_mandatory(
+            &older,
+            &offer,
+            &policy("0.5.0-beta.5", "0.5.0-beta.5")
+        ));
+    }
+    #[test]
+    fn offline_or_mismatched_policy_keeps_optional_offer() {
+        let current = version("0.5.0-beta.4").unwrap();
+        let offer = beta5_offer(&current);
+        let offline = apply_policy(Some(offer), &current, None).unwrap();
+        assert!(!offline.mandatory);
+        assert_eq!(serde_json::to_value(&offline).unwrap()["mandatory"], false);
+        let matching = UpdatePolicy {
+            version: "0.5.0-beta.5".into(),
+            minimum: "0.5.0-beta.5".into(),
+        };
+        let required = apply_policy(Some(offline), &current, Some(matching)).unwrap();
+        assert!(required.mandatory);
+        assert_eq!(serde_json::to_value(&required).unwrap()["mandatory"], true);
+        let mismatched = UpdatePolicy {
+            version: "0.5.0-beta.6".into(),
+            minimum: "0.5.0-beta.5".into(),
+        };
+        let optional = apply_policy(Some(required), &current, Some(mismatched)).unwrap();
+        assert!(!optional.mandatory);
+        assert_eq!(optional.version, "0.5.0-beta.5");
     }
 }

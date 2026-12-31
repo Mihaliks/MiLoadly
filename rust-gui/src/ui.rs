@@ -99,6 +99,8 @@ pub struct MiLoadly {
     update_offer: Option<Release>,
     update_modal: bool,
     updating: bool,
+    update_failed: bool,
+    update_error: Option<String>,
     install_confirm: bool,
     logout_confirm: bool,
     icons: HashMap<String, Option<TextureHandle>>,
@@ -180,6 +182,8 @@ impl MiLoadly {
             update_offer: None,
             update_modal: false,
             updating: false,
+            update_failed: false,
+            update_error: None,
             install_confirm: false,
             logout_confirm: false,
             icons: HashMap::new(),
@@ -408,12 +412,25 @@ impl MiLoadly {
         });
     }
 
+    fn mandatory_update(&self) -> Option<&Release> {
+        self.update_offer.as_ref().filter(|release| release.mandatory)
+    }
+
+    fn dismiss_update(&mut self) {
+        // A required update can only be installed or exited, never dismissed.
+        if self.mandatory_update().is_none() {
+            self.update_modal = false;
+        }
+    }
+
     fn start_update(&mut self, ctx: &egui::Context, release: Release) {
-        if !self.idle() || self.fixture {
+        if self.fixture || !self.idle() {
             return;
         }
         self.updating = true;
         self.update_modal = false;
+        self.update_failed = false;
+        self.update_error = None;
         self.message = None;
         let tx = self.tx.clone();
         let ctx = ctx.clone();
@@ -509,13 +526,18 @@ impl MiLoadly {
                 Event::UpdateCheck(Ok(Some(release))) => {
                     self.update_offer = Some(release);
                     self.update_modal = true;
+                    self.update_failed = false;
+                    self.update_error = None;
                 }
+                // Offline checks never dismiss an already required update.
                 Event::UpdateCheck(Ok(None) | Err(_)) => {}
                 Event::UpdateApply(Ok(())) => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 Event::UpdateApply(Err(error)) => {
                     self.updating = false;
+                    self.update_failed = true;
+                    self.update_error = Some(error.clone());
                     self.message = Some((error, true));
                 }
             }
@@ -1431,8 +1453,91 @@ impl MiLoadly {
         }
     }
 
+    fn required_update_dialog(&mut self, ctx: &egui::Context) {
+        let Some(release) = self.mandatory_update().cloned() else {
+            return;
+        };
+        let p = self.p();
+        let mut apply = false;
+        let mut exit = false;
+        egui::Modal::new(Id::new("update-required")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading(self.t("Update required", "Требуется обновление"));
+            ui.add_space(3.0);
+            ui.label(
+                RichText::new(format!("{VERSION}  →  {}", release.version))
+                    .strong()
+                    .size(20.0)
+                    .color(p.accent),
+            );
+            ui.label(
+                RichText::new(format!(
+                    "{} · {:.1} MB",
+                    release.asset_name,
+                    release.bytes as f64 / 1_000_000.0
+                ))
+                .size(11.5)
+                .color(p.soft),
+            );
+            ui.label(self.t(
+                "This version is no longer supported. Update to continue.",
+                "Эта версия больше не поддерживается. Обновитесь, чтобы продолжить.",
+            ));
+            if let Some(error) = &self.update_error {
+                ui.label(RichText::new(error).size(12.0).color(p.bad));
+            } else {
+                ui.label(
+                    RichText::new(self.t(
+                        "MiLoadly will verify the downloaded GitHub release before replacing the current installation. The app closes and restarts only after the update has been prepared.",
+                        "MiLoadly проверит скачанный релиз GitHub перед заменой текущей установки. Приложение закроется и перезапустится только после подготовки обновления.",
+                    ))
+                    .size(12.0)
+                    .color(p.soft),
+                );
+            }
+            ui.hyperlink_to(
+                self.t("Release notes", "Описание релиза"),
+                &release.release_url,
+            );
+            if self.updating {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        RichText::new(self.t(
+                            "Downloading update…",
+                            "Обновление загружается…",
+                        ))
+                        .size(12.0)
+                        .color(p.soft),
+                    );
+                });
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                exit = ui.button(self.t("Exit", "Выйти")).clicked();
+                let label = if self.update_failed {
+                    self.t("Retry", "Повторить")
+                } else {
+                    self.t("Download & update", "Скачать и обновить")
+                };
+                apply = ui
+                    .add_enabled(self.idle() && !self.fixture, primary(label, p))
+                    .clicked();
+            });
+        });
+        if exit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if apply {
+            self.start_update(ctx, release);
+        }
+    }
+
     fn dialogs(&mut self, ctx: &egui::Context) {
         let p = self.p();
+        if self.mandatory_update().is_some() {
+            self.required_update_dialog(ctx);
+            return;
+        }
         if self.settings_modal && !self.update_modal {
             self.settings_dialog(ctx);
         }
@@ -1516,16 +1621,21 @@ impl MiLoadly {
                 if apply {
                     self.start_update(ctx, release);
                 } else if later || response.should_close() {
-                    self.update_modal = false;
+                    self.dismiss_update();
                 }
             } else {
-                self.update_modal = false;
+                self.dismiss_update();
             }
         }
     }
 
     pub fn render(&mut self, ctx: &egui::Context) {
         self.drain_events(ctx);
+        if self.mandatory_update().is_some() {
+            ctx.request_repaint_after(Duration::from_secs(1));
+            self.required_update_dialog(ctx);
+            return;
+        }
         if self.idle()
             && self.status.is_some()
             && self.last_refresh.elapsed() >= Duration::from_secs(12)
@@ -1972,6 +2082,56 @@ mod tests {
         assert!(!result.shapes.is_empty());
         assert!(gui.selected.is_empty());
         assert!(gui.selected_device.is_none());
+    }
+    fn test_release(mandatory: bool) -> Release {
+        Release {
+            version: "0.5.0-beta.5".into(),
+            tag: "v0.5.0-beta.5".into(),
+            asset_name: "MiLoadly-0.5.0-beta.5-windows-x64.zip".into(),
+            bytes: 100,
+            sha256: "test".into(),
+            release_url: "https://github.com/Mihaliks/MiLoadly/releases/tag/v0.5.0-beta.5".into(),
+            mandatory,
+        }
+    }
+    #[test]
+    fn mandatory_update_cannot_be_dismissed_and_survives_offline_checks() {
+        let ctx = egui::Context::default();
+        let mut gui = MiLoadly::new(&ctx, test_runtime(), Some(full()));
+        gui.update_offer = Some(test_release(true));
+        gui.update_modal = true;
+        gui.dismiss_update();
+        assert!(gui.update_modal);
+        assert!(gui.mandatory_update().is_some());
+        let _ = gui.tx.send(Event::UpdateCheck(Ok(None)));
+        let _ = gui.tx.send(Event::UpdateApply(Err("download failed".into())));
+        let result = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(650.0, 570.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| gui.render(ctx),
+        );
+        assert!(!result.shapes.is_empty());
+        assert!(gui.mandatory_update().is_some());
+        assert!(gui.update_failed);
+        assert_eq!(gui.update_error.as_deref(), Some("download failed"));
+    }
+    #[test]
+    fn recommended_update_remains_dismissible() {
+        let ctx = egui::Context::default();
+        let mut gui = MiLoadly::new(&ctx, test_runtime(), Some(full()));
+        let mut release = test_release(false);
+        release.version = "0.5.0-beta.4".into();
+        gui.update_offer = Some(release);
+        gui.update_modal = true;
+        gui.dismiss_update();
+        assert!(!gui.update_modal);
+        assert!(gui.mandatory_update().is_none());
+        assert!(gui.update_offer.is_some());
     }
     #[test]
     fn fresh_status_removes_deleted_queue_entries_and_keeps_user_choice() {

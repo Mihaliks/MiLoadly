@@ -109,3 +109,7 @@
 "на связи" = "Verbunden";
 "Подключение…" = "Verbindung wird hergestellt…";
 "Обновление…" = "Aktualisierung…";
+"Требуется обновление" = "Update erforderlich";
+"Эта версия больше не поддерживается. Обновитесь, чтобы продолжить." = "Diese Version wird nicht mehr unterstützt. Aktualisiere, um fortzufahren.";
+"Выйти" = "Beenden";
+"Повторить" = "Erneut versuchen";

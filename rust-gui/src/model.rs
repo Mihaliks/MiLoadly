@@ -170,6 +170,8 @@ pub struct Release {
     pub bytes: u64,
     pub sha256: String,
     pub release_url: String,
+    #[serde(default)]
+    pub mandatory: bool,
 }
 
 pub fn expiry(days: Option<f64>, ru: crate::i18n::Lang) -> String {
@@ -272,5 +274,8 @@ mod tests {
         assert!(none.is_none());
         let update: Release = serde_json::from_str(r#"{"version":"0.5.1","tag":"v0.5.1","asset_name":"MiLoadly-0.5.1-windows-x64.zip","bytes":100,"sha256":"test","release_url":"https://github.com/Mihaliks/MiLoadly/releases/tag/v0.5.1"}"#).unwrap();
         assert_eq!(update.version, "0.5.1");
+        assert!(!update.mandatory);
+        let required: Release = serde_json::from_str(r#"{"version":"0.5.1","tag":"v0.5.1","asset_name":"MiLoadly-0.5.1-windows-x64.zip","bytes":100,"sha256":"test","release_url":"https://github.com/Mihaliks/MiLoadly/releases/tag/v0.5.1","mandatory":true}"#).unwrap();
+        assert!(required.mandatory);
     }
 }

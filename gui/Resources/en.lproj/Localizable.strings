@@ -109,3 +109,7 @@
 "на связи" = "Online";
 "Подключение…" = "Connecting…";
 "Обновление…" = "Refreshing…";
+"Требуется обновление" = "Update required";
+"Эта версия больше не поддерживается. Обновитесь, чтобы продолжить." = "This version is no longer supported. Update to continue.";
+"Выйти" = "Exit";
+"Повторить" = "Retry";

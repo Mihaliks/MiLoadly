@@ -9,6 +9,8 @@ private struct ReleaseInfo: Decodable, Identifiable {
     let bytes: UInt64
     let sha256: String
     let release_url: String
+    let mandatory: Bool?
+    var required: Bool { mandatory ?? false }
     var id: String { version }
 }
 
@@ -17,7 +19,7 @@ private struct ReleaseInfo: Decodable, Identifiable {
     @Published fileprivate var failure = false
     @Published fileprivate var downloading = false
     private var checked = false
-    private let current = Bundle.main.object(forInfoDictionaryKey: "MiLoadlyReleaseVersion") as? String ?? "0.5.0-beta.4"
+    private let current = Bundle.main.object(forInfoDictionaryKey: "MiLoadlyReleaseVersion") as? String ?? "0.5.0-beta.5"
     private var helper: URL? { Bundle.main.resourceURL?.appendingPathComponent("backend/miloadly-updater") }
 
     private nonisolated static func run(helper: URL, args: [String]) throws -> Data {
@@ -45,6 +47,7 @@ private struct ReleaseInfo: Decodable, Identifiable {
     fileprivate func install(_ release: ReleaseInfo) {
         guard !downloading, let helper else { return }
         downloading = true
+        failure = false
         let current = current
         let target = Bundle.main.bundleURL.path
         let pid = String(ProcessInfo.processInfo.processIdentifier)
@@ -57,32 +60,75 @@ private struct ReleaseInfo: Decodable, Identifiable {
     }
 }
 
+private struct RequiredUpdateView: View {
+    let release: ReleaseInfo
+    @ObservedObject var watcher: ReleaseWatcher
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.largeTitle)
+                .foregroundStyle(.orange)
+            Text(tr("Требуется обновление")).font(.title2).bold()
+            Text(String.localizedStringWithFormat(tr("Версия %@ будет загружена из официального релиза GitHub."), release.version))
+                .multilineTextAlignment(.center)
+            Text(tr("Эта версия больше не поддерживается. Обновитесь, чтобы продолжить."))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            if watcher.downloading {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(tr("Обновление загружается…"))
+                }
+            } else if watcher.failure {
+                Text(tr("Не удалось подготовить обновление")).foregroundStyle(.orange)
+            }
+            HStack(spacing: 12) {
+                Button(tr("Выйти")) { NSApplication.shared.terminate(nil) }
+                Button(watcher.failure ? tr("Повторить") : tr("Обновить")) { watcher.install(release) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(watcher.downloading)
+            }
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.background)
+    }
+}
+
 struct ReleaseAwareView<Content: View>: View {
     @StateObject private var watcher = ReleaseWatcher()
     let content: Content
     var body: some View {
-        content
-            .onAppear { watcher.check() }
-            .alert(item: $watcher.offer) { release in
-                Alert(title: Text(tr("Доступно обновление")),
-                      message: Text(String.localizedStringWithFormat(tr("Версия %@ будет загружена из официального релиза GitHub."), release.version)),
-                      primaryButton: .default(Text(tr("Обновить"))) { watcher.install(release) },
-                      secondaryButton: .cancel(Text(tr("Позже"))))
+        Group {
+            if let release = watcher.offer, release.required {
+                RequiredUpdateView(release: release, watcher: watcher)
+            } else {
+                content
+                    .onAppear { watcher.check() }
+                    .alert(item: $watcher.offer) { release in
+                        Alert(title: Text(tr("Доступно обновление")),
+                              message: Text(String.localizedStringWithFormat(tr("Версия %@ будет загружена из официального релиза GitHub."), release.version)),
+                              primaryButton: .default(Text(tr("Обновить"))) { watcher.install(release) },
+                              secondaryButton: .cancel(Text(tr("Позже"))))
+                    }
+                    .overlay(alignment: .bottom) {
+                        if watcher.downloading {
+                            HStack { ProgressView().controlSize(.small); Text(tr("Обновление загружается…")) }
+                                .padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10)).padding()
+                        }
+                    }
+                    .overlay(alignment: .bottom) {
+                        if watcher.failure {
+                            HStack {
+                                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                                Text(tr("Не удалось подготовить обновление"))
+                                Button(tr("OK")) { watcher.failure = false }
+                            }.padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10)).padding()
+                        }
+                    }
             }
-            .overlay(alignment: .bottom) {
-                if watcher.downloading {
-                    HStack { ProgressView().controlSize(.small); Text(tr("Обновление загружается…")) }
-                        .padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10)).padding()
-                }
-            }
-            .overlay(alignment: .bottom) {
-                if watcher.failure {
-                    HStack {
-                        Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-                        Text(tr("Не удалось подготовить обновление"))
-                        Button(tr("OK")) { watcher.failure = false }
-                    }.padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10)).padding()
-                }
-            }
+        }
     }
 }
