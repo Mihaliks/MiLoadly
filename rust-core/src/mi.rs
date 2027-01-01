@@ -125,7 +125,7 @@ pub(super) fn logout(c: &Config, s: &mut V) -> Result<()> {
 }
 fn clear(s: &mut V) {
     replace_files(s, json!({}));
-    for k in ["mi_id", "mi_session", "mi_checked"] {
+    for k in ["mi_id", "mi_session", "mi_checked", "mi_waiting"] {
         remove(s, k)
     }
 }
@@ -450,6 +450,7 @@ fn commit(c: &Config, s: &mut V, batch: Batch) -> Result<Inbox> {
     }
     replace_files(s, files);
     s["mi_checked"] = json!(now());
+    s["mi_waiting"] = json!(!batch.requests.is_empty());
     s["mi_id"]["error"] = json!(batch.error);
     if batch.targets.is_object() {
         s["mi_id"]["targets"] = batch.targets;
@@ -471,7 +472,10 @@ pub(super) fn refresh(c: &Config, force: bool) -> Result<Inbox> {
         return Ok(Inbox::default());
     }
     let age = now() - num(&before["mi_checked"]);
-    if !force && (0.0..30.).contains(&age) {
+    // The server retains exact, unacknowledged tickets for 24 hours. Ask again
+    // on the next pass while one is pending, including after a desktop restart.
+    // Never replay an approval locally after expiry, revocation or a new release.
+    if !force && before["mi_waiting"] != true && (0.0..12.).contains(&age) {
         return Ok(Inbox::default());
     }
     let result = fetch(c, &before);
@@ -598,6 +602,115 @@ mod tests {
         other["mi_session"] = json!("new");
         assert!(inbox.take(&other, "A", i).is_none());
     }
+    #[test]
+    fn backoff_redacts_engine_output_and_limits_signing_retries() {
+        assert_eq!(
+            [1, 2, 3, 4, 5, 25].map(retry_delay),
+            [8, 20, 45, 90, 300, 300]
+        );
+        assert_eq!(
+            signing_failure("Device private-udid not found"),
+            ("Нет связи с iPhone", true)
+        );
+        assert_eq!(
+            signing_failure("DeviceLocked"),
+            ("Разблокируйте iPhone", true)
+        );
+        assert!(!signing_failure("Apple has locked this Apple ID").1);
+        assert!(!signing_failure("maximum number of apps").1);
+        assert!(!signing_failure("PairingRefused").1);
+        assert!(!signing_failure("AnisetteNotProvisioned").1);
+        assert!(signing_failure("Device stayed asleep on Wi-Fi").1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn phone_request_recovers_after_wifi_loss_and_confirms_before_ack() {
+        let (_home, c) = crate::tests::config();
+        let mut s = session(&c);
+        let mut inbox = commit(&c, &mut s, batch(&c, "1.2.3")).unwrap();
+        let bid = PRODUCTS[0].1;
+        s["auto_update"] = json!(false);
+        s["auto_renew"] = json!(false);
+        assert_eq!(s["mi_waiting"], true);
+        write_json(
+            &c.sidelight.join("accounts.json"),
+            &json!({"selected_account":"demo","accounts":{"demo":{}}}),
+        )
+        .unwrap();
+        fs::write(&c.probe,r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$1" in
+devices) if [ -e "$dir/offline" ]; then echo '[]'; else echo '[{"udid":"A","transport":"wifi"}]'; fi ;;
+installed) v='"11 1.2.2"'
+if [ -e "$dir/receipt" ]; then v='"12 1.2.3"'; fi
+if [ -e "$dir/missing" ]; then v=null; fi
+echo '{"errors":[],"apps":{"ru.mihaliks.miwave":'"$v"'}}' ;;
+contents) echo '{"apps":[]}' ;;
+esac
+"#).unwrap();
+        fs::write(
+            &c.engine,
+            r#"#!/bin/sh
+dir=$(dirname "$0")
+[ "$1" = sign ] && [ "$8" = A ] || exit 1
+echo attempt >> "$dir/count"
+if [ ! -e "$dir/attempted" ]; then
+ touch "$dir/attempted"
+ echo 'Device private-udid not found' >&2
+ exit 1
+fi
+exit 0
+"#,
+        )
+        .unwrap();
+        private(&c.probe, 0o700);
+        private(&c.engine, 0o700);
+        let pass =
+            |s: &mut V, inbox: &mut Inbox| sync_impl(&c, s, None, false, false, inbox).unwrap();
+        let mark = |name: &str| fs::write(c.home.join(name), b"").unwrap();
+        let count = || {
+            fs::read_to_string(c.home.join("count"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        mark("offline");
+        pass(&mut s, &mut inbox);
+        fs::remove_file(c.home.join("offline")).unwrap();
+        mark("missing");
+        pass(&mut s, &mut inbox);
+        assert_eq!(count(), 0);
+        assert!(inbox.done.is_empty());
+        fs::remove_file(c.home.join("missing")).unwrap();
+        // An older automatic attempt cannot postpone a new iPhone request.
+        s["devices"]["A"]["apps"][bid] = json!({"last_result":"error","retry_after":now()+290.});
+        pass(&mut s, &mut inbox);
+        assert_eq!(count(), 1);
+        let r = &s["devices"]["A"]["apps"][bid];
+        assert_eq!(r["last_error"], "Нет связи с iPhone");
+        assert_eq!(num(&r["retry_after"]) - num(&r["last_attempt"]), 8.);
+        assert!(!fs::read_to_string(&c.log).unwrap().contains("private-udid"));
+        assert!(inbox.done.is_empty());
+        s = c.load().unwrap();
+        pass(&mut s, &mut inbox);
+        assert_eq!(count(), 1);
+        s["devices"]["A"]["apps"][bid]["retry_after"] = json!(0);
+        pass(&mut s, &mut inbox);
+        assert_eq!(count(), 2);
+        assert!(
+            inbox.done.is_empty(),
+            "exit 0 without an installed version is not a receipt"
+        );
+        mark("receipt");
+        pass(&mut s, &mut inbox);
+        assert_eq!(count(), 2);
+        assert_eq!(inbox.done, vec!["ticket"]);
+        assert_eq!(s["devices"]["A"]["apps"][bid]["version"], "1.2.3");
+        assert!(s["pending"][bid].is_null());
+        assert_eq!(s["auto_update"], false);
+    }
+
     #[cfg(unix)]
     #[test]
     fn paired_request_auto_update_and_no_first_install() {

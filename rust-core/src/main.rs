@@ -1226,16 +1226,121 @@ fn warnings(c: &Config, s: &mut V, t: f64) {
         }
     }
 }
-fn rec_failure(c: &Config, s: &mut V, id: &str, bid: &str, msg: &str, t: f64) -> Result<()> {
+// Do not persist the signing tool's raw output: it may contain account or device details.
+fn signing_failure(output: &str) -> (&'static str, bool) {
+    let text = output.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
+    if has(&[
+        "too many sign-in",
+        "locked this apple id",
+        "account locked",
+        "invalid credentials",
+        "verification code",
+        "two-factor",
+        "authentication failed",
+        "sign in again",
+        "anisettenotprovisioned",
+        "no account selected",
+        "not signed in",
+        "authentication required",
+    ]) {
+        ("Проверьте вход в Apple ID", false)
+    } else if has(&[
+        "maximum number",
+        "limit reached",
+        "app id limit",
+        "too many apps",
+    ]) {
+        ("Достигнут лимит Apple", false)
+    } else if has(&[
+        "pairingrefused",
+        "isn't paired",
+        "not paired",
+        "pairing record",
+        "trust this computer",
+    ]) {
+        ("Проверьте доверие к компьютеру на iPhone", false)
+    } else if has(&[
+        "invalid ipa",
+        "invalid zip",
+        "invalid archive",
+        "not compatible",
+        "no space left",
+        "user cancelled",
+    ]) {
+        ("Не удалось подготовить IPA", false)
+    } else if has(&[
+        "passcode",
+        "devicelocked",
+        "device is locked",
+        "unlock the device",
+        "unlock your",
+        "stayed asleep",
+    ]) {
+        ("Разблокируйте iPhone", true)
+    } else if has(&[
+        "not connected",
+        "no device",
+        "lockdown",
+        "disconnected",
+        "usbmux",
+        "device not found",
+    ]) || (text.contains("device ") && text.contains(" not found"))
+    {
+        ("Нет связи с iPhone", true)
+    } else if has(&[
+        "connection",
+        "timed out",
+        "broken pipe",
+        "unreachable",
+        "network",
+        "noanswer",
+        "serverfailed",
+        "applefailed",
+    ]) {
+        ("Сбой соединения", true)
+    } else {
+        ("Не удалось установить приложение", true)
+    }
+}
+
+fn retry_delay(attempt: u64) -> u64 {
+    match attempt {
+        0 | 1 => 8,
+        2 => 20,
+        3 => 45,
+        4 => 90,
+        _ => 300,
+    }
+}
+
+fn rec_failure(
+    c: &Config,
+    s: &mut V,
+    id: &str,
+    bid: &str,
+    msg: &str,
+    fast: bool,
+    key: &str,
+) -> Result<()> {
     let rec = &mut s["devices"][id]["apps"][bid];
     if !rec.is_object() {
         *rec = json!({})
     }
+    let count = if txt(&rec["retry_key"]) == key {
+        rec["retry_count"].as_u64().unwrap_or(0).saturating_add(1)
+    } else {
+        1
+    };
+    let t = now();
+    let delay = if fast { retry_delay(count) } else { 300 };
     rec["last_result"] = json!("error");
-    rec["last_error"] = json!(msg.chars().take(400).collect::<String>());
+    rec["last_error"] = json!(msg);
     rec["last_attempt"] = json!(t);
-    rec["retry_after"] = json!(t + 300.);
-    c.log(&format!("Install error {bid}: {msg}"));
+    rec["retry_after"] = json!(t + delay as f64);
+    rec["retry_key"] = json!(key);
+    rec["retry_count"] = json!(count);
+    c.log(&format!("Install error {bid}: {msg}. Retry in {delay}s"));
     c.save(s)
 }
 fn install(
@@ -1252,9 +1357,18 @@ fn install(
     let (email, team_hint) = binding(c, &rec, found_id, bid);
     let (accounts, selected) = c.accounts();
     if email.is_empty() || !accounts.iter().any(|a| txt(&a["email"]) == email) {
-        rec_failure(c, s, id, bid, "Нужен вход в Apple ID", t)?;
+        rec_failure(
+            c,
+            s,
+            id,
+            bid,
+            "Нужен вход в Apple ID",
+            false,
+            txt(&i["sha256"]),
+        )?;
         return Ok(false);
     }
+    let mut failure = ("Не удалось подготовить IPA", false);
     let result = (|| -> Result<(PathBuf, String, String, Option<f64>)> {
         let lib = if renew {
             let p = PathBuf::from(txt(&rec["library_ipa"]));
@@ -1298,13 +1412,15 @@ fn install(
         } else {
             Ok(None)
         };
-        let (ok, _) = run?;
+        failure = ("Нет ответа от установщика", true);
+        let (ok, output) = run?;
         if let Err(e) = restore {
             c.log(&format!("Could not restore account: {e}"))
         }
         if !ok {
             let _ = fs::remove_file(&out_path);
-            bail!("Движок не смог установить IPA")
+            failure = signing_failure(&output);
+            bail!("{}", failure.0)
         }
         let signed = signed_info(&out_path);
         let _ = fs::remove_file(&out_path);
@@ -1325,11 +1441,43 @@ fn install(
     })();
     let (lib, signed, team, expiry) = match result {
         Ok(x) => x,
-        Err(e) => {
-            rec_failure(c, s, id, bid, &format!("{e:#}"), t)?;
+        Err(_) => {
+            rec_failure(
+                c,
+                s,
+                id,
+                bid,
+                failure.0,
+                failure.1 && i["mi_app"].is_string(),
+                txt(&i["sha256"]),
+            )?;
             return Ok(false);
         }
     };
+    if !renew && i["mi_app"].is_string() && found_id.is_some() {
+        // Only a live device receipt can finish a phone request. A disappearing
+        // Wi-Fi device is rechecked before a retry, including after a restart.
+        let ids = [bid, signed.as_str(), found_id.unwrap_or_default()]
+            .into_iter()
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let confirmed = installed(c, id, &ids)
+            .and_then(|m| find_install(bid, &json!({"signed_bundle_id":signed}), &m))
+            .is_some_and(|(_, v)| matches_version(&v, txt(&i["version"]), txt(&i["build"])));
+        if !confirmed {
+            rec_failure(
+                c,
+                s,
+                id,
+                bid,
+                "Ждём подтверждения от iPhone",
+                true,
+                txt(&i["sha256"]),
+            )?;
+            return Ok(false);
+        }
+    }
     let next = schedule_next(s, t, expiry, true);
     let mut out = if rec.is_object() { rec } else { json!({}) };
     let fields = json!({"bundle_id":bid,"name":i["name"],"version":i["version"],"build":i["build"],"signed_bundle_id":signed,"team":team,"account":email,"profile_expiry":expiry,"next_refresh":next,"library_ipa":lib,"source_ipa":Path::new(txt(&i["path"])).file_name().unwrap_or_default().to_string_lossy(),"ipa_sha256":i["sha256"],"last_result":if renew{"renewed"}else{"ok"},"last_error":"","last_attempt":t,"last_success_at":t,"retry_after":0,"warned_expiry":0});
@@ -1339,7 +1487,9 @@ fn install(
     if !renew {
         out["installed_at"] = json!(t)
     }
-    remove(&mut out, "removed_at");
+    for k in ["removed_at", "retry_key", "retry_count", "retry_request"] {
+        remove(&mut out, k)
+    }
     s["devices"][id]["apps"][bid] = out;
     if !renew {
         for k in ["pending", "approvals", "dismissed"] {
@@ -1430,7 +1580,7 @@ fn sync_impl(
     }
     let (accounts, _) = c.accounts();
     let no_login = accounts.is_empty();
-    if !no_login {
+    if soon_only && !no_login {
         refresh_usage(c, s, t, false)
     }
     if soon_only && (scope.is_none() || devices.len() != 1 || no_login) {
@@ -1439,6 +1589,11 @@ fn sync_impl(
     let mut installs = vec![];
     let mut refreshed = vec![];
     let mut pending_names = vec![];
+    devices.sort_by_key(|d| {
+        !watched
+            .values()
+            .any(|i| inbox.take(s, txt(&d["udid"]), i).is_some())
+    });
     for d in &devices {
         let id = txt(&d["udid"]);
         if id.is_empty() {
@@ -1449,7 +1604,23 @@ fn sync_impl(
         s["devices"][id]["last_seen"] = json!(t);
         s["devices"][id]["last_transport"] = d["transport"].clone();
         let query = query_for(c, s, id, &watched);
-        let contents_ok = refresh_contents(c, s, id, soon_only, t);
+        // Keep the device connection fresh for signing. Icon and account scans
+        // can take longer than the phone stays awake on Wi-Fi.
+        let urgent = !no_login
+            && watched.values().any(|i| {
+                if !i["mi_app"].is_string() {
+                    return false;
+                }
+                let bid = txt(&i["bundle_id"]);
+                let found = query
+                    .as_ref()
+                    .and_then(|m| find_install(bid, &s["devices"][id]["apps"][bid], m));
+                found.is_some_and(|(_, v)| {
+                    !matches_version(&v, txt(&i["version"]), txt(&i["build"]))
+                        && (inbox.take(s, id, i).is_some() || flag(&s["auto_update"], false))
+                })
+            });
+        let contents_ok = !urgent && refresh_contents(c, s, id, soon_only, t);
         if soon_only && (!contents_ok || query.is_none()) {
             bail!("Unlock the selected iPhone and confirm trust")
         }
@@ -1465,7 +1636,9 @@ fn sync_impl(
         }
         let Some(m) = query else { continue };
         let mut skip_renew = BTreeSet::new();
-        for (bid, i) in &watched {
+        let mut ordered: Vec<_> = watched.iter().collect();
+        ordered.sort_by_key(|(_, i)| inbox.take(s, id, i).is_none());
+        for (bid, i) in ordered {
             let key = decision(i);
             let a = s["approvals"][bid].clone();
             let exact = txt(&a["key"]) == key;
@@ -1488,9 +1661,15 @@ fn sync_impl(
                 if let Some((_, ver)) = &found {
                     if matches_version(ver, txt(&i["version"]), txt(&i["build"])) {
                         inbox.completed(remote);
-                        if rec.is_null() && !approved {
+                        let recovered =
+                            rec["last_result"] == "error" && rec["retry_key"] == i["sha256"];
+                        if (rec.is_null() && !approved) || recovered {
                             if let Some((found_id, _)) = &found {
-                                let _ = adopt(c, s, id, bid, i, found_id, t);
+                                if adopt(c, s, id, bid, i, found_id, t).is_ok() && recovered {
+                                    for field in ["pending", "approvals", "dismissed"] {
+                                        remove(&mut s[field], bid)
+                                    }
+                                }
                             }
                         }
                         continue;
@@ -1507,9 +1686,17 @@ fn sync_impl(
                     }
                 }
             }
+            let new_request = remote
+                .as_deref()
+                .is_some_and(|ticket| ticket != txt(&rec["retry_request"]));
+            let new_release = i["mi_app"].is_string()
+                && rec["retry_key"].is_string()
+                && rec["retry_key"] != i["sha256"];
             if rec.is_object()
-                && num(&rec["retry_after"]) > t
+                && num(&rec["retry_after"]) > now()
                 && txt(&rec["last_result"]) == "error"
+                && !new_request
+                && !new_release
                 && !approved
             {
                 continue;
@@ -1559,7 +1746,22 @@ fn sync_impl(
                 continue;
             }
             // No installation solely on an old/unscoped approval when multiple devices are connected.
-            if install(c, s, id, i, t, false, found.as_ref().map(|x| x.0.as_str()))? {
+            if let Some(ticket) = remote.as_ref() {
+                let record = &mut s["devices"][id]["apps"][bid];
+                if !record.is_object() {
+                    *record = json!({});
+                }
+                record["retry_request"] = json!(ticket);
+            }
+            if install(
+                c,
+                s,
+                id,
+                i,
+                now(),
+                false,
+                found.as_ref().map(|x| x.0.as_str()),
+            )? {
                 inbox.completed(remote);
                 installs.push(format!("{name}:{} {}", txt(&i["name"]), txt(&i["version"])));
                 skip_renew.insert(bid.clone());
@@ -1603,6 +1805,9 @@ fn sync_impl(
                 }
             }
         }
+    }
+    if !soon_only && !no_login {
+        refresh_usage(c, s, now(), false);
     }
     warnings(c, s, t);
     c.save(s)?;
