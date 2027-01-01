@@ -28,7 +28,6 @@ jobs:
       CARGO_PROFILE_RELEASE_DEBUG: false
       CARGO_PROFILE_RELEASE_LTO: false
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
-      MILOADLY_TARGET_DIR: ${{ runner.temp }}/miloadly-target
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -51,6 +50,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y pkg-config clang cmake libclang-dev libudev-dev libusb-1.0-0-dev libgtk-3-dev libsecret-1-dev libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev libdbus-1-dev libssl-dev
       - name: Build and verify native package
         shell: bash
+        env:
+          MILOADLY_TARGET_DIR: ${{ runner.temp }}/miloadly-target
         run: ./scripts/build-platform.sh
       - name: Upload packages
         uses: actions/upload-artifact@v4
