@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0-beta.9
+
+- Give update requests from a paired iPhone priority over background scans and retry temporary connection failures sooner.
+- Check the installed version on the phone before acknowledging an update. Reconnecting after a Wi-Fi interruption can complete a pending request without signing the same app twice.
+- Show a short reason when an update needs attention. First installations still require local approval.
+
 ## 0.5.0-beta.8
 
 - Optional Mi ID sign-in preloads verified iPhone updates for MiSound, MiDay and MiVoice. Unused managed versions are cleaned up while renewal originals and your own files stay intact.

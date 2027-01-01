@@ -37,7 +37,7 @@ private struct ReleaseInfo: Decodable, Identifiable {
     }
     private var lastCheck = Date.distantPast
     private var attempted: String?
-    private let current = Bundle.main.object(forInfoDictionaryKey: "MiLoadlyReleaseVersion") as? String ?? "0.5.0-beta.8"
+    private let current = Bundle.main.object(forInfoDictionaryKey: "MiLoadlyReleaseVersion") as? String ?? "0.5.0-beta.9"
     private var helper: URL? { Bundle.main.resourceURL?.appendingPathComponent("backend/miloadly-updater") }
 
     private nonisolated static func run(helper: URL, args: [String]) throws -> Data {
