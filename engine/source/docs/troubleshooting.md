@@ -48,11 +48,11 @@ and "Apple has stopped this Apple ID from signing apps" (installing).
 - Set up downloads Apple Mobile Device Support from Apple, checks Apple's signature and installs it, with no iTunes
   ([windows-device-service.md](windows-device-service.md)).
 
-### "Apple's device service hasn't started." after Set up
-- Cause: Apple Mobile Device Support is installed but its service hasn't answered for 30 seconds. Windows Installer
-  sometimes wants a restart before the service runs.
-- What to do: restart the PC, then plug in the phone. Pressing "Set up" again leads to the same line, since the
-  package is already installed.
+### "Apple's device service hasn't started."
+- Cause: Apple Mobile Device Support is installed but its service hasn't answered for 30 seconds. After Set up, Windows
+  Installer sometimes wants a restart before the service runs; later, the service may have stopped or been switched off.
+- What to do: restart the PC, then plug in the phone. If the line comes back, open Windows' Services, find "Apple Mobile
+  Device Service", set its Startup type to Automatic and press Start.
 
 ### "Apple's device service couldn't be set up."
 The line under it says why:
@@ -82,7 +82,8 @@ The line under it says why:
 - What to do: plug the phone in once and tap Trust if it asks, then unplug it. On the same network it shows in the
   device menu marked Wi-Fi within about 15 seconds. Do the same after the phone has forgotten the computer (Reset
   Location & Privacy, or erased): until then it doesn't show over Wi-Fi. A desktop firewall (ufw, firewalld) needs
-  no change; one set to block Bonjour (mDNS, UDP port 5353) stops it.
+  no change; one set to block Bonjour (mDNS, UDP port 5353) stops it. Adding a phone with no cable does need a change:
+  [let it in on TCP port 27627](without-the-cable.md#adding-a-phone-with-no-cable-at-all).
 
 ### Sidelight closes as soon as it opens on Linux
 - Cause: on an X11 desktop, the window needs `libxkbcommon-x11`. The AppImage carries it from 1.2.1; 1.2.0's
@@ -153,17 +154,40 @@ The line under it says why:
   as a last resort.
 - Sidelight makes that reset at most once in a sign-in ([sign-in.md](sign-in.md), "Automatic anisette reset").
 
+### "Apple can't sign you in right now (-36607). Try again later."
+- Up to 1.5.0: "Authentication SRP error -36607: Unable to sign you in to your Apple Account. Try again later."
+- Cause: Apple refused the sign-in for now and gave no reason. The number is Apple's own, and may be another one.
+- What to do: wait, then sign in once. Sidelight doesn't try again by itself, as repeated tries can lock an Apple ID.
+
+### "Apple wants something done on this Apple ID first (...)."
+- Up to 1.5.0: "Authentication extra step required", with the name of the step.
+- What to do: sign in at account.apple.com, finish what it asks for, such as new terms or a missing detail, then sign in
+  to Sidelight again.
+
+### "The Anisette servers aren't working properly just now, and signing in needs one."
+- Up to 1.5.0: wording such as "Anisette server, headers: answered 502".
+- Cause: the servers were reached, but none gave a usable answer. Your internet connection is fine.
+- What to do: try again in a few minutes.
+
+### "Sidelight couldn't read or save its own files (...)."
+- Cause: the disk is full, or this computer's user account may not write in Sidelight's data folder. The words in the
+  brackets say which.
+- What to do: if it says "no storage space", free some. If it says "permission denied", check that your user account on
+  this computer may change files in Sidelight's data folder. Then sign in again.
+
 ### "Apple says this email or password is wrong (-20970)."
-- Up to 1.4.3, and in sidelight-cli: "Authentication SRP error -20970: Your account information was entered incorrectly."
+- The number is -22406 or -20101 when Apple knows the email and the password isn't the right one.
+- Up to 1.4.3, and in sidelight-cli up to 1.5.0: "Authentication SRP error -20970: Your account information was entered incorrectly."
 - Cause: the email or password is wrong. In 1.4.2 and earlier, everyone gets this since 26 December 2026, a right password
   included: Apple began to turn away sign-ins that don't name an app.
 - What to do: update to 1.4.3 or later and sign in again. If it still shows, check the email and password at
   account.apple.com ([apple-changes.md](apple-changes.md), "A request that names no app").
 
-### "Authentication SRP error -22410: This action could not be completed. Try again."
+### "This action could not be completed. Try again. (Apple error -22410) Sidelight has already reset this computer's Anisette data; try again later."
+- Up to 1.5.0: "Authentication SRP error -22410: This action could not be completed. Try again."
 - Cause: Apple refused the computer's anisette data at the password step. Sidelight resets that route's anisette data
-  and signs in again (Apple may ask for a code); the message shows only when Apple refuses after the reset
-  too, with "Sidelight has already reset this computer's Anisette data; try again later." The same goes for -45061.
+  and signs in again (Apple may ask for a code); the message shows only when Apple refuses after the reset too. The same
+  goes for -45061.
   Anisette data that saved sign-ins use isn't reset: the sign-in moves to another server, or ends with "Sidelight didn't
   reset it, as saved sign-ins use it". Then wait, or press "Reset Anisette Data", which ends every saved sign-in.
 - "This action could not be completed due to possible environment mismatch" (-29004) says nothing about the account or
@@ -351,6 +375,12 @@ Apple doesn't publish these numbers; they are what sideloading tools consistentl
 - Cause: expected the first time, and whenever the copy on the phone doesn't match what this computer last sent
   (installed another way or from another computer, or reinstalled). Sidelight then falls back to a full install
   and remembers it for next time ([fast-update.md](fast-update.md)).
+
+### sidelight-cli: the device service "isn't answering"
+- Cause: the service that finds devices on the cable isn't running, or gave no answer for 10 seconds. A
+  paired Apple TV can still be chosen, and on Windows and Linux a device on Wi-Fi.
+- What to do: restart the computer. On Windows, if the service was never set up, open Sidelight and press "Set up". On
+  Linux, check usbmuxd is installed and the device is plugged in.
 
 ### sidelight-cli: "Device ... not found" with `--udid`
 - Cause: no phone with that UDID is connected. (Up to 1.4.2 `--udid` took only the device service's number for the

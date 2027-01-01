@@ -1,5 +1,6 @@
 // Only the authenticated API contacts a source. Never navigate to, embed or send browser credentials to its URLs.
 import { mayHaveHappened, APPLY } from './api.js';
+import { PLATFORMS } from './library.js';
 
 const id = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const text = (value) => typeof value === 'string' ? value.slice(0, 500) : '';
@@ -32,6 +33,7 @@ const result = {
   invalid_ipa: 'This release isn’t a usable IPA.',
   too_large: 'The IPA is too large for this server.',
   bundle_mismatch: 'The downloaded app has a different bundle ID.',
+  platform_mismatch: 'The downloaded app is for another kind of device.',
   version_mismatch: 'The downloaded app has a different version.',
   digest_mismatch: 'The download didn’t match the source’s checksum.',
   version_conflict: 'A followed release needs a higher version in the IPA. For a different build with the same version, import it manually.',
@@ -47,6 +49,7 @@ const result = {
   import_limit_invalid: `Imports paused: the server’s limits for followed apps aren’t valid numbers. Correct them in the server’s .env file, then ${APPLY}.`,
   not_managed: 'Install the followed version on this server’s device first.',
 };
+const madeFor = (app) => [PLATFORMS[app.platform], text(app.bundleId)].filter(Boolean).join(' · ');
 const message = (code) => Object.hasOwn(result, code) ? result[code] : 'The server couldn’t complete this request. Check the source and library.';
 const good = (code) => ['imported', 'current', 'update_queued', 'update_waiting'].includes(code);
 
@@ -195,7 +198,7 @@ export function appSources({ $, el, icon, when, session, refresh, openApp, toast
     return el('li', {},
       el('h3', {}, el('bdi', {}, text(source.name) || source.bundleId), ' ', el('bdi', {}, text(source.version)),
         source.prerelease ? el('span', { class: 'badge' }, 'Pre-release') : null),
-      el('bdi', { class: 'fine' }, source.bundleId), origin(source.url),
+      el('bdi', { class: 'fine' }, madeFor(source)), origin(source.url),
       el('p', { class: 'fine' }, source.checkedAt ? `Checked ${when(source.checkedAt, true)}` : 'Waiting for a check'),
       code ? el('p', { class: good(code) ? 'fine' : 'error' }, message(code)) : null,
       source.kind === 'github' ? el('p', { class: 'fine' },
@@ -220,7 +223,7 @@ export function appSources({ $, el, icon, when, session, refresh, openApp, toast
       else which?.querySelector('input').focus();
     };
     show(remove ? 'Stop following?' : 'Update this app automatically?',
-      el('p', {}, el('bdi', { class: 'whose' }, text(source.name)), ' ', el('bdi', {}, text(source.version)), ' · ', el('bdi', {}, source.bundleId)), origin(source.url),
+      el('p', {}, el('bdi', { class: 'whose' }, text(source.name)), ' ', el('bdi', {}, text(source.version)), ' · ', el('bdi', {}, madeFor(source))), origin(source.url),
       remove
         ? el('p', {}, 'This stops future checks and device updates from this source. Copies in your library, installed apps and work already queued stay in place.')
         : el('div', {},
@@ -247,12 +250,13 @@ export function appSources({ $, el, icon, when, session, refresh, openApp, toast
         : !found.length ? 'No matching apps.' : '';
       count.hidden = !count.textContent;
       submit.disabled = !single;
-      list.replaceChildren(...found.slice(0, 100).map(({ key, name, bundleId, version, prerelease }) => {
+      list.replaceChildren(...found.slice(0, 100).map((app) => {
+        const { key, name, bundleId, version, prerelease } = app;
         const radio = el('input', { type: 'radio', name: 'release', value: key, checked: single });
         return el('label', { class: 'pick' }, radio, el('span', {},
           el('bdi', { class: 'whose' }, text(name) || 'IPA file'), ' ', el('bdi', {}, text(version)),
           prerelease ? el('span', { class: 'badge' }, 'Pre-release') : null,
-          text(bundleId) ? el('small', {}, el('bdi', {}, bundleId)) : null));
+          text(bundleId) ? el('small', {}, el('bdi', {}, madeFor(app))) : null));
       }));
       list.scrollTop = 0;
     };

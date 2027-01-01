@@ -199,6 +199,8 @@ impl Sidelight {
             self.preview_certificates(shown);
         }
         self.tv_pairing = super::tv_pairing::preview();
+        self.phone_pairing = super::phone_pairing::preview();
+        self.opened -= super::phone_pairing::OFFER_AFTER;
         if std::env::var("SIDELIGHT_PREVIEW_SIGNED_OUT").as_deref() == Ok("later") {
             self.put_off.insert("name@example.com".into());
         }
@@ -244,6 +246,10 @@ impl Sidelight {
         match board {
             3 => Task::done(Message::Main(general::Message::Hovered(true))),
             4 => Task::done(Message::DeviceMenu(true)),
+            // `SIDELIGHT_PREVIEW_DEVICE_SERVICE=none`: a Mac's, without that line.
+            5 if std::env::var("SIDELIGHT_PREVIEW_DEVICE_SERVICE").as_deref() == Ok("none") => {
+                Task::none()
+            }
             5 => {
                 self.device_service = Some(
                     super::device_service::preview()
@@ -362,7 +368,11 @@ impl Sidelight {
                 }
             }
             11 => {
-                self.screen = progress(&t!("progress_signing"), 70);
+                // `SIDELIGHT_PREVIEW_ASLEEP=1`: waiting for a locked phone to wake.
+                self.screen = match std::env::var_os("SIDELIGHT_PREVIEW_ASLEEP") {
+                    Some(_) => progress(&t!("progress_waking", phone = "iPhone 17"), 10),
+                    None => progress(&t!("progress_signing"), 70),
+                };
                 Task::none()
             }
             12 => {
@@ -578,6 +588,12 @@ impl Sidelight {
                         }),
                         Ok("unreachable") => plain_error::said(&Said::Unreachable),
                         Ok("anisette") => plain_error::said(&Said::NoAnisette),
+                        Ok("anisette-failed") => plain_error::said(&Said::AnisetteFailed),
+                        Ok("not-now") => plain_error::said(&Said::NotNow(-36607)),
+                        Ok("files-failed") => {
+                            plain_error::said(&Said::FilesFailed("no storage space".into()))
+                        }
+                        Ok("extra-step") => sign_in_error(&Error::ExtraStep("repair".into())),
                         Ok("not-finished") => after_sign_in_error(&Error::AuthSrpWithMessage(
                             -22410,
                             "This action could not be completed. Try again.".into(),
@@ -588,7 +604,7 @@ impl Sidelight {
                         _ => sign_in_error(&Error::SignInRefused("HTTP 503".into())),
                     };
                     let why = match which.as_deref() {
-                        Ok("wrong") => Refusal::EnteredWrong,
+                        Ok("wrong") => Refusal::EnteredWrong(-20970),
                         Ok("turned-away") => Refusal::TurnedAway { told: true },
                         Ok("turned-away-untold") => Refusal::TurnedAway { told: false },
                         _ => Refusal::Said(words),

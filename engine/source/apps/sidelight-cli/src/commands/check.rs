@@ -157,6 +157,7 @@ async fn sign_in(args: SignInArgs) -> Result<()> {
                     format!("after {refused} refused with -29004{which}"),
                 ),
                 Err(Error::StillRefused(_, words)) => {
+                    let words = reason(words);
                     (verdict, format!("{words} ({refused} tries{which})"))
                 }
                 Err(Error::SignInRefused(why)) => ("refused".into(), why),
@@ -216,10 +217,17 @@ async fn first_step(
     // this computer got through
     match account.login_email_pass(email, &random()).await {
         Err(Error::AuthSrpWithMessage(-20970 | -20209, message)) => ("accepted".into(), message),
-        Err(Error::AuthSrpWithMessage(code, message)) => (format!("apple {code}"), message),
+        Err(Error::AuthSrpWithMessage(code, words)) => (format!("apple {code}"), reason(words)),
         Err(Error::SignInRefused(why)) => ("refused".into(), why),
         Err(e) => ("other".into(), e.to_string()),
         Ok(_) => ("other".into(), "Apple signed in a fake address".into()),
+    }
+}
+
+fn reason(words: String) -> String {
+    match words.trim() {
+        "" => "Apple gave no reason".into(),
+        _ => words,
     }
 }
 
@@ -259,14 +267,8 @@ async fn profile(args: &ProfileArgs) -> Result<(String, usize), (&'static str, S
     let profile = profile.map_err(|e| ("profile", apple(e)))?;
     let (uuid, expires) = facts(&profile.data).ok_or(("profile", "unreadable".to_string()))?;
 
-    let found = async {
-        sidelight_utils::usbmuxd()
-            .connect(0)
-            .await?
-            .get_devices()
-            .await
-    };
-    let found = found.await.map_err(|e| ("device", e.to_string()))?;
+    let found = sidelight_utils::service_devices(&sidelight_utils::usbmuxd()).await;
+    let found = found.map_err(|e| ("device", e.to_string()))?;
     let found = found
         .into_iter()
         .find(|d| d.udid == args.udid && !sidelight_utils::left_out(d));

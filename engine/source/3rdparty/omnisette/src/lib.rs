@@ -4,6 +4,8 @@
 //!
 //! If you want remote anisette, make sure the `remote-anisette` feature is enabled. (it's currently on by default)
 
+#![allow(clippy::result_large_err)] // the websocket library's error
+
 use crate::anisette_headers_provider::AnisetteHeadersProvider;
 use std::io;
 use std::path::PathBuf;
@@ -34,10 +36,17 @@ pub enum AnisetteError {
     SerdeError(#[from] serde_json::Error),
     #[error("IO error {0}")]
     IOError(#[from] io::Error),
+    /// Apple, not the anisette server, gave a set-up no readable answer: its HTTP status, or "not readable".
+    #[error("Apple's sign-in service failed ({0}). Try again in a few minutes.")]
+    AppleFailed(String),
     #[error("the anisette server didn't answer in time")]
     NoAnswer,
+    /// The anisette server was reached, but failed.
     #[error("{0}")]
-    Anyhow(#[from] anyhow::Error),
+    ServerFailed(String),
+    /// Apple's refusal of a set-up: its code (0 if it gave none) and words.
+    #[error("Apple refused to set this computer up ({0}) {1}")]
+    AppleRefused(i64, String),
 }
 
 pub const DEFAULT_ANISETTE_URL: &str = "https://ani.f1sh.me/";
@@ -49,6 +58,10 @@ pub const DEFAULT_ANISETTE_URL_V3: &str = "https://mac-ani.jkcoxson.com";
 pub const CURRENT_MAC_CLIENT_INFO: &str =
     "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
 pub const CURRENT_MAC_USER_AGENT: &str = "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0";
+/// Serial number of the current Mac identity, sent as `X-Apple-I-SRL-NO`. Since 2027-01-01 Apple answers every
+/// sign-in that sends the retired `C02000000000` with -20970, whatever the address (docs/apple-changes.md).
+/// Nobody's: the fourth character of a real 12-character serial is always a letter.
+pub const CURRENT_MAC_SERIAL: &str = "C02000010000";
 
 #[derive(Clone, Debug)]
 pub struct AnisetteConfiguration {
@@ -72,7 +85,7 @@ impl AnisetteConfiguration {
             anisette_url: DEFAULT_ANISETTE_URL.to_string(),
             anisette_url_v3: DEFAULT_ANISETTE_URL_V3.to_string(),
             configuration_path: PathBuf::new(),
-            macos_serial: "0".to_string(),
+            macos_serial: CURRENT_MAC_SERIAL.to_string(),
             client_identity: None,
             set_up_serial: true,
         }

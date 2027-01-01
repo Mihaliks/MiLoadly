@@ -1,21 +1,19 @@
 //! A phone or iPad: its name, the apps on it, and putting apps, profiles and pairing files onto it.
 
 use crate::{
-    Error,
+    Error, PlistInfoTrait,
     link::DeviceLink,
     options::{SignerApp, SignerAppReal},
     remote::TunnelLink,
     wifi::KeptPairing,
 };
 use idevice::{
-    IdeviceError, IdeviceService, RemoteXpcClient,
+    Idevice, IdeviceError, IdeviceService, RemoteXpcClient,
     afc::{AfcClient, errors::AfcError, opcode::AfcFopenMode},
     core_device_proxy::CoreDeviceProxy,
-    house_arrest::HouseArrestClient,
-    installation_proxy::InstallationProxyClient,
     lockdown::LockdownClient,
     pairing_file::PairingFile,
-    provider::IdeviceProvider,
+    provider::{IdeviceProvider, UsbmuxdProvider},
     remote_pairing::{RemotePairingClient, RpPairingFile},
     rsd::RsdHandshake,
     tcp::handle::{AdapterHandle, StreamHandle},
@@ -28,6 +26,7 @@ use std::{
     fmt,
     future::Future,
     path::{Component, Path, PathBuf},
+    pin::Pin,
     time::Duration,
 };
 
@@ -53,13 +52,14 @@ pub struct Device {
     pub is_mac: bool,
     /// An iPad, by its `DeviceClass`.
     pub tablet: bool,
-    /// An Apple TV, whichever way it's reached (`paired_tv`).
+    /// An Apple TV, however it's reached.
     pub apple_tv: bool,
     /// Its system's version, if it said it with its name.
     pub system: Option<String>,
     /// For a phone Sidelight found on Wi-Fi itself (Windows and Linux): this computer's pairing with it, to reach it
     /// there.
     pub wifi_pairing: Option<KeptPairing>,
+    pub(crate) coded: bool,
 }
 
 /// A test build sees no real device unless `SIDELIGHT_TEST_DEVICES` asks.
@@ -78,6 +78,62 @@ pub fn usbmuxd() -> UsbmuxdAddr {
         return UsbmuxdAddr::TcpSocket(([127, 0, 0, 1], 1).into());
     }
     UsbmuxdAddr::from_env_var().unwrap_or_default()
+}
+
+/// How long the device service has for each answer: one that takes the connection and says nothing counts as stopped.
+const SERVICE_ANSWERS: Duration = Duration::from_secs(10);
+
+/// How long it has to reach a phone's own service: one on Wi-Fi may doze for most of a minute, and macOS itself gives a
+/// connection 75 seconds.
+const PHONE_ANSWERS: Duration = Duration::from_secs(90);
+
+/// What the device service answers to `asked`, within `SERVICE_ANSWERS`.
+pub(crate) async fn ask_service<T>(
+    asked: impl Future<Output = Result<T, IdeviceError>>,
+) -> Result<T, IdeviceError> {
+    within(SERVICE_ANSWERS, asked).await
+}
+
+async fn within<T>(
+    limit: Duration,
+    asked: impl Future<Output = Result<T, IdeviceError>>,
+) -> Result<T, IdeviceError> {
+    let answer = tokio::time::timeout(limit, asked).await;
+    answer.map_err(|late| IdeviceError::Socket(late.into()))?
+}
+
+/// Every device the service lists.
+pub async fn service_devices(service: &UsbmuxdAddr) -> Result<Vec<UsbmuxdDevice>, IdeviceError> {
+    ask_service(async { service.connect(0).await?.get_devices().await }).await
+}
+
+/// The way to a phone through the device service. idevice's own waits for the service for ever.
+#[derive(Debug)]
+pub(crate) struct ThroughService(UsbmuxdProvider);
+
+impl ThroughService {
+    pub fn new(service: UsbmuxdAddr, device: &UsbmuxdDevice, label: &str) -> Self {
+        Self(device.to_provider(service, label))
+    }
+}
+
+impl IdeviceProvider for ThroughService {
+    fn connect(
+        &self,
+        port: u16,
+    ) -> Pin<Box<dyn Future<Output = Result<Idevice, IdeviceError>> + Send>> {
+        Box::pin(within(PHONE_ANSWERS, self.0.connect(port)))
+    }
+
+    fn label(&self) -> &str {
+        self.0.label()
+    }
+
+    fn get_pairing_file(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<PairingFile, IdeviceError>> + Send>> {
+        Box::pin(ask_service(self.0.get_pairing_file()))
+    }
 }
 
 /// A number for lists made from the UDID, from `base` up (above any the device service gives).
@@ -116,6 +172,7 @@ impl Device {
             apple_tv: said.apple_tv,
             system: said.system,
             wifi_pairing,
+            coded: false,
         }
     }
 
@@ -132,6 +189,7 @@ impl Device {
             apple_tv,
             system: None,
             wifi_pairing: None,
+            coded: false,
         }
     }
 
@@ -158,12 +216,22 @@ impl Device {
             apple_tv: false,
             system: None,
             wifi_pairing: None,
+            coded: false,
         }
     }
 
     /// An Apple TV, with its tunnel once reached. Its number in lists comes from its UDID, above any the device
     /// service gives.
     pub fn apple_tv(name: DeviceName, udid: String, tunnel: Option<TunnelLink>) -> Self {
+        Self::coded(name, udid, (true, false), tunnel)
+    }
+
+    pub(crate) fn coded(
+        name: DeviceName,
+        udid: String,
+        (apple_tv, tablet): (bool, bool),
+        tunnel: Option<TunnelLink>,
+    ) -> Self {
         name.given().into_iter().for_each(crate::log_mask::hide);
         Self {
             name,
@@ -172,16 +240,22 @@ impl Device {
             usbmuxd_device: None,
             tunnel,
             is_mac: false,
-            tablet: false,
-            apple_tv: true,
+            tablet,
+            apple_tv,
             system: None,
             wifi_pairing: None,
+            coded: true,
         }
     }
 
-    /// An Apple TV reached by the pairing its code made (`apple_tv.rs`), not one the device service lists.
-    pub fn paired_tv(&self) -> bool {
-        self.apple_tv && self.usbmuxd_device.is_none()
+    /// Reached by the pairing a code made (`by_code.rs`), not by the device service.
+    pub fn by_code(&self) -> bool {
+        self.usbmuxd_device.is_none() && (self.apple_tv || self.coded)
+    }
+
+    /// An iPhone or iPad reached that way: it has no older pairing file to give, and nothing to tap Trust for.
+    pub fn phone_by_code(&self) -> bool {
+        self.by_code() && !self.apple_tv
     }
 
     /// Its name, or its kind when it gave none.
@@ -194,10 +268,10 @@ impl Device {
         self.name.is_empty() && self.usbmuxd_device.is_some() && self.wifi_pairing.is_none()
     }
 
-    /// It can show the "Trust This Computer?" box: an iPhone or iPad. An Apple TV is paired by its code, and a silent
-    /// device may be one.
+    /// It can show the "Trust This Computer?" box: an iPhone or iPad the device service lists. An Apple TV is paired by
+    /// its code, and a silent device may be one.
     pub fn asks_trust(&self) -> bool {
-        !self.is_mac && !self.apple_tv && !self.silent()
+        !self.is_mac && !self.apple_tv && !self.silent() && !self.by_code()
     }
 
     /// What Apple registers it as.
@@ -206,6 +280,15 @@ impl Device {
             true => Platform::Tvos,
             false => Platform::Ios,
         }
+    }
+
+    /// Why `app` can't go on it, as a line's key: made for the other kind of device. Its Info.plist decides, whatever
+    /// its source, page or file name said.
+    pub fn refuses(&self, app: &impl PlistInfoTrait) -> Option<&'static str> {
+        (app.platform() != self.platform()).then_some(match self.apple_tv {
+            true => "error_app_not_for_tv",
+            false => "error_app_only_for_tv",
+        })
     }
 
     /// The way to the phone's services: the tunnel if one is open, else lockdown.
@@ -234,25 +317,24 @@ impl Device {
             let way = crate::wifi::OnWifi::new(*address, kept.pairing.clone(), label);
             return Ok(Box::new(way));
         }
-        Ok(Box::new(device.to_provider(usbmuxd(), label)))
+        Ok(Box::new(ThroughService::new(usbmuxd(), device, label)))
     }
 
     /// This computer's pairing with the phone: the one kept for it on Wi-Fi, else the device service's.
     pub(crate) async fn pair_record(&self) -> Result<PairingFile, Error> {
         match &self.wifi_pairing {
             Some(kept) => Ok(kept.pairing.as_ref().clone()),
-            None => Ok(usbmuxd()
-                .connect(0)
-                .await?
-                .get_pair_record(&self.udid)
-                .await?),
+            None => {
+                let service = usbmuxd();
+                let kept = async { service.connect(0).await?.get_pair_record(&self.udid).await };
+                Ok(ask_service(kept).await?)
+            }
         }
     }
 
     /// Every app installed by the user, by bundle ID, as the device describes it.
     async fn user_apps(&self) -> Result<HashMap<String, Value>, Error> {
-        let provider = self.lockdown(INSTALLATION_LABEL, NOT_ON_USB)?;
-        let mut apps = InstallationProxyClient::connect(&*provider).await?;
+        let mut apps = self.link(INSTALLATION_LABEL)?.installation_proxy().await?;
         Ok(apps.get_apps(Some("User"), None).await?)
     }
 
@@ -405,7 +487,7 @@ impl Device {
         let bytes = pairing
             .serialize()
             .map_err(|e| Error::Other(e.to_string()))?;
-        write_into_app(&*provider, identifier, path, &bytes).await
+        write_into_app(&self.link(HOUSE_ARREST_LABEL)?, identifier, path, &bytes).await
     }
 
     /// Like `install_pairing_record`, with the phone's remote pairing (iOS 17 and later) made or read from
@@ -418,10 +500,10 @@ impl Device {
         asking: impl FnOnce() -> bool,
     ) -> Result<(), Error> {
         let _awake = self.kept_awake().await?;
-        let provider = self.lockdown(HOUSE_ARREST_LABEL, NOT_ON_USB)?;
-        let pairing = self.remote_pairing(&*provider, path_to_store, asking);
+        let pairing = self.remote_pairing(HOUSE_ARREST_LABEL, path_to_store, asking);
         let pairing = pairing.await?;
-        write_into_app(&*provider, identifier, path, &pairing.to_bytes()).await
+        let link = self.link(HOUSE_ARREST_LABEL)?;
+        write_into_app(&link, identifier, path, &pairing.to_bytes()).await
     }
 
     /// SideStore's settings, put in before it first opens so nobody has to find them in it: WireGuard as its VPN, and a
@@ -430,8 +512,7 @@ impl Device {
         let Some(path) = app.sidestore_settings_path(id) else {
             return Ok(());
         };
-        let provider = self.lockdown(HOUSE_ARREST_LABEL, NOT_ON_USB)?;
-        let house = HouseArrestClient::connect(&*provider).await?;
+        let house = self.link(HOUSE_ARREST_LABEL)?.house_arrest().await?;
         let mut files = match path.starts_with("/Documents/") {
             true => house.vend_documents(id.clone()).await?,
             false => house.vend_container(id.clone()).await?,
@@ -451,12 +532,12 @@ impl Device {
         dir: PathBuf,
         asking: impl FnOnce(),
     ) -> Result<RpPairingFile, Error> {
-        let provider = self.lockdown(INSTALLATION_LABEL, NOT_CONNECTED)?;
         let asking = || {
             asking();
             true
         };
-        let pairing = self.remote_pairing(&*provider, dir.clone(), asking).await?;
+        let pairing = self.remote_pairing(INSTALLATION_LABEL, dir.clone(), asking);
+        let pairing = pairing.await?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -471,17 +552,18 @@ impl Device {
     /// the phone refuses (it was erased since), or a damaged one, stays until the new one takes its place.
     async fn remote_pairing(
         &self,
-        provider: &dyn IdeviceProvider,
+        label: &str,
         dir: PathBuf,
         asking: impl FnOnce() -> bool,
     ) -> Result<RpPairingFile, Error> {
         let saved = dir.join(format!("plume_{}.plist", self.udid));
         if saved.exists() {
             use crate::remote;
-            // An Apple TV is paired by its code, never here.
+            // An Apple TV is paired by its code, never here; and an open tunnel was opened with this very pairing.
             match RpPairingFile::from_bytes(&tokio::fs::read(&saved).await?) {
-                found if self.apple_tv => return Ok(found?),
+                found if self.apple_tv || self.tunnel.is_some() => return Ok(found?),
                 Ok(mut pairing) => {
+                    let provider = &*self.lockdown(label, NOT_CONNECTED)?;
                     let refused = remote::refused(async {
                         let (mut tunnel, port) = pairing_service(provider).await?;
                         let service = xpc_to(&mut tunnel, port).await?;
@@ -497,7 +579,8 @@ impl Device {
             }
         }
 
-        let (mut tunnel, port) = pairing_service(provider).await?;
+        let provider = self.lockdown(label, NOT_CONNECTED)?;
+        let (mut tunnel, port) = pairing_service(&*provider).await?;
         if !asking() {
             return Err(Error::Other("Nobody is there to tap Trust".into()));
         }
@@ -522,7 +605,14 @@ impl Device {
 
     /// The phone's model (`ProductType`, such as `iPad14,8`).
     pub async fn product_type(&self) -> Result<String, Error> {
-        self.text_value("ProductType").await
+        match self.tunnel {
+            Some(_) => self
+                .facts()
+                .await
+                .0
+                .ok_or_else(|| Error::Other("the device didn't give its model".into())),
+            None => self.text_value("ProductType").await,
+        }
     }
 
     /// SideStore and LiveContainer, where they're on the device.
@@ -541,7 +631,11 @@ impl Device {
 
     /// Developer Mode, on systems that have it (iOS 16 and later); None when the device doesn't say.
     pub async fn developer_mode(&self) -> Option<bool> {
-        let mut lockdown = self.trusted().await?;
+        // A phone's tunnel doesn't say this of itself, but answers when asked.
+        let mut lockdown = match self.tunnel.is_some() && !self.apple_tv {
+            true => self.link(CONNECTION_LABEL).ok()?.lockdown().await.ok()?,
+            false => self.trusted().await?,
+        };
         let answer = lockdown
             .get_value(
                 Some("DeveloperModeStatus"),
@@ -618,6 +712,7 @@ impl fmt::Display for Device {
             Some(Connection::Network(_)) => "WiFi",
             Some(Connection::Unknown(_)) => "Unknown",
             None if self.apple_tv => "Apple TV",
+            None if self.phone_by_code() => "WiFi",
             None => "LOCAL",
         };
         write!(f, "[{how}] {}", self.shown_name())
@@ -710,12 +805,13 @@ pub(crate) fn shown_name(info: &Value) -> Option<String> {
 
 /// Writes `bytes` to `path` in the Documents folder of the app `identifier`, making the folders above it.
 async fn write_into_app(
-    provider: &dyn IdeviceProvider,
+    link: &DeviceLink,
     identifier: &str,
     path: &str,
     bytes: &[u8],
 ) -> Result<(), Error> {
-    let mut documents = HouseArrestClient::connect(provider)
+    let mut documents = link
+        .house_arrest()
         .await?
         .vend_documents(identifier)
         .await?;
@@ -837,7 +933,7 @@ pub(crate) async fn name_of(
 
 /// The device with this UDID, or that usbmuxd knows by this number.
 pub async fn get_device_for_id(named: &str) -> Result<Device, Error> {
-    let devices = usbmuxd().connect(0).await?.get_devices().await?;
+    let devices = service_devices(&usbmuxd()).await?;
     let found = the_one_named(devices, named);
     let found = found.ok_or_else(|| Error::Other(format!("Device {named} not found")))?;
     Ok(Device::new(found).await)
@@ -1012,6 +1108,40 @@ mod tests {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     use super::{InstalledCopy, Path, PathBuf, mac_apps};
 
+    /// The app's own Info.plist decides which device it goes on: an Apple TV app may be marked only by its family, and
+    /// an iPhone app may list the Apple TV's family too.
+    #[test]
+    fn an_app_goes_on_its_own_kind_of_device_only() {
+        let app = |platform: Option<&str>, families: &[u64]| {
+            let families = families.iter().map(|f| Value::from(*f)).collect();
+            let mut info = Dictionary::from_iter([("UIDeviceFamily", Value::Array(families))]);
+            if let Some(name) = platform {
+                info.insert("DTPlatformName".into(), name.into());
+            }
+            info
+        };
+        let phone = Device::saved("Phone", "U1", false, false);
+        let mac = Device::saved("Mac", "U2", true, false);
+        let tv = Device::saved("TV", "U3", false, true);
+        for (info, for_tv) in [
+            (app(Some("iphoneos"), &[1, 2]), false),
+            (app(Some("iphoneos"), &[1, 2, 3]), false),
+            (app(None, &[1]), false),
+            (app(None, &[1, 2, 3]), false),
+            (Dictionary::new(), false),
+            (app(Some("appletvos"), &[3]), true),
+            (app(None, &[3]), true),
+        ] {
+            let (on_tv, elsewhere) = match for_tv {
+                true => (None, Some("error_app_only_for_tv")),
+                false => (Some("error_app_not_for_tv"), None),
+            };
+            assert_eq!(tv.refuses(&info), on_tv, "{info:?}");
+            assert_eq!(phone.refuses(&info), elsewhere, "{info:?}");
+            assert_eq!(mac.refuses(&info), elsewhere, "{info:?}");
+        }
+    }
+
     #[test]
     fn sidestore_and_livecontainer_are_told_apart_on_the_device() {
         // SideStore and AltStore write `ALTAppGroups` and a link of their own into every app they install.
@@ -1099,6 +1229,8 @@ mod tests {
         assert!(!device.asks_trust(), "an Apple TV has no Trust to tap");
         device.apple_tv = false;
         assert!(device.asks_trust());
+        let by_code = Device::coded("Den".into(), "U1".into(), (false, false), None);
+        assert!(!by_code.asks_trust(), "its code did that already");
     }
 
     /// An app's folder `name` in `dir`, with `keys` in its Info.plist.
@@ -1153,6 +1285,50 @@ mod tests {
                 row("Runner.app", "com.example.one", "2"),
             ]
         );
+    }
+
+    /// A phone reached through a tunnel that says `facts` of itself; nothing answers at its other end.
+    fn tunnelled(facts: &[(&str, Value)]) -> Device {
+        let (ours, _) = tokio::io::duplex(64);
+        let here = std::net::Ipv4Addr::LOCALHOST.into();
+        let adapter = idevice::tcp::adapter::Adapter::new(Box::new(ours), here, here);
+        let services = idevice::rsd::RsdHandshake {
+            services: Default::default(),
+            protocol_version: 1,
+            properties: facts
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+            uuid: String::new(),
+        };
+        let mut phone = Device::saved("Phone", "U1", false, false);
+        phone.tunnel = Some(crate::remote::TunnelLink::new(
+            adapter.to_async_handle(),
+            services,
+        ));
+        phone
+    }
+
+    #[tokio::test]
+    async fn a_phone_on_a_tunnel_says_what_it_is_there() {
+        let phone = tunnelled(&[("ProductType", "iPhone18,3".into())]);
+        assert_eq!(phone.product_type().await.unwrap(), "iPhone18,3");
+        let quiet = tunnelled(&[]);
+        assert!(quiet.product_type().await.is_err());
+        assert_eq!(quiet.developer_mode().await, None);
+    }
+
+    #[tokio::test]
+    async fn a_phone_on_a_tunnel_gives_its_saved_pairing_as_it_is() {
+        let dir = std::env::temp_dir().join(format!("sidelight-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let saved = idevice::remote_pairing::RpPairingFile::generate("host").to_bytes();
+        std::fs::write(dir.join("plume_U1.plist"), &saved).unwrap();
+        let phone = tunnelled(&[]);
+        let given = phone.remote_pairing("test", dir.clone(), || panic!("no Trust is asked for"));
+        let given = given.await.map(|pairing| pairing.to_bytes());
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(given.unwrap(), saved);
     }
 
     #[tokio::test]

@@ -6,21 +6,25 @@ pub mod apple_tv;
 mod blocked;
 mod bundle;
 mod bundle_id;
+pub mod by_code;
 mod cgbi;
 pub mod contents;
 mod device;
 pub mod device_service_setup;
 mod device_watch;
+mod device_words;
 pub mod enrollment;
 pub mod github_releases;
 mod in_use;
 pub mod installs;
 pub mod link;
 pub mod log_mask;
+mod networks;
 mod options;
 mod ours;
 pub mod own_certificate;
 mod package;
+pub mod phone_code;
 mod program_name;
 pub mod remote;
 mod saving;
@@ -43,11 +47,11 @@ pub use bundle::{Bundle, BundleType};
 pub use bundle_id::valid_bundle_id;
 pub use device::{
     Device, InstalledCopy, StoreApps, device_service_left_alone, get_device_for_id,
-    install_app_mac, no_real_devices, usbmuxd,
+    install_app_mac, no_real_devices, service_devices, usbmuxd,
 };
 pub use device_watch::{
     DeviceEvent, choice_after_leaving, choose_again, follow_devices, left_out, on_cable,
-    once_it_answers,
+    once_it_answers, way,
 };
 pub use options::{
     SignerApp, SignerAppReal, SignerEmbedding, SignerFeatures, SignerInstallMode, SignerMode,
@@ -107,6 +111,9 @@ pub enum Error {
     /// A file bigger than its zip says, or a link leading out.
     #[error("{}", PACKAGE_NOT_AS_DESCRIBED)]
     PackageNotAsDescribed,
+    /// An app file cut off or scrambled, by a download or copy that went wrong.
+    #[error("The app file is damaged. Download it again from where you got it.")]
+    PackageDamaged,
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("Plist error: {0}")]
@@ -157,8 +164,12 @@ impl Error {
 
 /// The names and numbers an app gives in its Info.plist.
 pub trait PlistInfoTrait {
-    /// One string from the top level of the Info.plist.
-    fn info_string(&self, key: &str) -> Option<String>;
+    /// One value from the top level of the Info.plist.
+    fn info_value(&self, key: &str) -> Option<plist::Value>;
+
+    fn info_string(&self, key: &str) -> Option<String> {
+        self.info_value(key)?.into_string()
+    }
 
     /// The name shown under the icon: the display name, else the bundle name, else the program's name.
     fn get_name(&self) -> Option<String> {
@@ -179,12 +190,26 @@ pub trait PlistInfoTrait {
         self.info_string("CFBundleName")
     }
 
-    /// What Apple signs it for: Apple TV apps say so in their Info.plist (`DTPlatformName`, written by Xcode).
+    /// What it's made for: Xcode's `DTPlatformName`, or without one, only Apple TV (3) in `UIDeviceFamily`.
     fn platform(&self) -> sidelight_core::developer::Platform {
         use sidelight_core::developer::Platform;
         match self.info_string("DTPlatformName").as_deref() {
             Some("appletvos") => Platform::Tvos,
-            _ => Platform::Ios,
+            Some("iphoneos") => Platform::Ios,
+            _ => {
+                let family = self.info_value("UIDeviceFamily");
+                let family = family.and_then(plist::Value::into_array);
+                let is = |v: &plist::Value, kinds: &[u64]| {
+                    v.as_unsigned_integer().is_some_and(|n| kinds.contains(&n))
+                };
+                let tv = |f: Vec<plist::Value>| {
+                    f.iter().any(|v| is(v, &[3])) && !f.iter().any(|v| is(v, &[1, 2]))
+                };
+                match family.is_some_and(tv) {
+                    true => Platform::Tvos,
+                    false => Platform::Ios,
+                }
+            }
         }
     }
 
@@ -194,8 +219,8 @@ pub trait PlistInfoTrait {
 }
 
 impl PlistInfoTrait for plist::Dictionary {
-    fn info_string(&self, key: &str) -> Option<String> {
-        Some(self.get(key)?.as_string()?.to_owned())
+    fn info_value(&self, key: &str) -> Option<plist::Value> {
+        self.get(key).cloned()
     }
 }
 

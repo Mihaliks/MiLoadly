@@ -118,6 +118,76 @@ impl Case {
     }
 }
 
+/// Windows gives a program's first thread 1 MB; elsewhere it's given no more than that here, which an install overflowed.
+#[test]
+fn an_install_has_room_on_windows_small_stack() {
+    let case = Case::new("small-stack");
+    let program = env!("CARGO_BIN_EXE_sidelight-cli");
+    let mut command = if cfg!(windows) {
+        Command::new(program)
+    } else {
+        let mut small = Command::new("sh");
+        small.args(["-c", "ulimit -s 1024 && exec \"$0\" \"$@\"", program]);
+        small
+    };
+    let app = fixtures().join("signing/UpdateTest.ipa");
+    let output = command
+        .args(["device", "--udid", "no-such-phone", "--install"])
+        .arg(app)
+        .env("HOME", &case.dir)
+        .env("XDG_CONFIG_HOME", &case.dir)
+        .env("APPDATA", &case.dir)
+        .env("USBMUXD_SOCKET_ADDRESS", "127.0.0.1:1") // no device service there
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+}
+
+/// A device service that isn't there, and one that takes the call and never says a word, each with and without `--udid`:
+/// what to do is said, in good time. (Without one, Windows and Linux look for the computer's own phones on Wi-Fi.)
+#[test]
+fn a_device_service_that_says_nothing_is_given_up_on() {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent = silent.local_addr().map(|at| (silent, at)).unwrap();
+    let case = Case::new("silent-service");
+    let run = |service: String, udid: &[&str]| {
+        let started = std::time::Instant::now();
+        let mut cli = Command::new(env!("CARGO_BIN_EXE_sidelight-cli"))
+            .args(["device", "--install", "nothing.ipa"])
+            .args(udid)
+            .env("HOME", &case.dir)
+            .env("USERPROFILE", &case.dir)
+            .env("XDG_CONFIG_HOME", &case.dir)
+            .env("APPDATA", &case.dir)
+            .env("USBMUXD_SOCKET_ADDRESS", service)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        while cli.try_wait().unwrap().is_none() {
+            if started.elapsed().as_secs() >= 40 {
+                cli.kill().unwrap();
+                panic!("still waiting: {udid:?}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let said = cli.wait_with_output().unwrap().stderr;
+        let said = String::from_utf8_lossy(&said).into_owned();
+        assert!(said.contains("isn't answering"), "{udid:?}: {said}");
+    };
+    std::thread::scope(|all| {
+        for service in ["127.0.0.1:1".to_owned(), silent.1.to_string()] {
+            for udid in [&["--udid", "00008150-00000000000000A1"][..], &[]] {
+                if cfg!(target_os = "macos") || !udid.is_empty() {
+                    let (run, service) = (&run, service.clone());
+                    all.spawn(move || run(service, udid));
+                }
+            }
+        }
+    });
+}
+
 /// The log lines kept (see the top), and any other output; a dropped log line's continuation lines go with it.
 fn kept_lines(text: &str) -> Vec<String> {
     let uuid = regex::Regex::new(
@@ -177,6 +247,27 @@ fn a_damaged_settings_file_is_said_in_plain_words() {
     assert_eq!(said.count(), 2, "{}", damaged.out);
     let kept = fs::read_to_string(damaged.data().join("accounts.json"));
     assert_eq!(kept.unwrap(), "torn");
+}
+
+/// An Apple TV app is refused before it's signed or sent anywhere, here with this Mac as the device.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn an_app_for_another_kind_of_device_is_refused() {
+    let mut case = Case::new("other-kind");
+    let app = case.dir.join("Tiny.app");
+    fs::create_dir_all(&app).unwrap();
+    let info = r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+        <key>CFBundleIdentifier</key><string>com.example.tiny</string>
+        <key>CFBundleExecutable</key><string>Tiny</string>
+        <key>DTPlatformName</key><string>appletvos</string></dict></plist>"#;
+    fs::write(app.join("Info.plist"), info).unwrap();
+    fs::write(app.join("Tiny"), "").unwrap();
+    let sign = ["sign", "--package", "{dir}/Tiny.app"];
+    case.run(&["device", "--mac", "--install", "{dir}/Tiny.app"])
+        .run(&[&sign[..], &["--register-and-install", "--mac"]].concat());
+    let refused = "This app is made for Apple TV, so it can't go on My Mac.";
+    assert_eq!(case.out.matches(refused).count(), 2, "{}", case.out);
+    assert_eq!(fs::read_to_string(app.join("Info.plist")).unwrap(), info);
 }
 
 #[cfg(unix)]

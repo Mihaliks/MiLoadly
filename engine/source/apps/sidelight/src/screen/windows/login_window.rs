@@ -161,6 +161,19 @@ impl LoginWindow {
         )
     }
 
+    pub fn signing_in(&self) -> bool {
+        self.waiting || self.asked.is_some()
+    }
+
+    /// "Sign in again" while this window is open: that Apple ID is filled in, unless one is signing in.
+    pub fn fill(&mut self, email: String) {
+        if !self.signing_in() && email != self.email {
+            self.email = email;
+            self.password.clear();
+            self.error = None;
+        }
+    }
+
     /// Test builds' board 18 while signing in (`SIDELIGHT_PREVIEW_BUSY`).
     pub fn preview_busy(&mut self) {
         self.waiting = true;
@@ -983,7 +996,7 @@ mod tests {
             phones: Vec::new(),
             error: None,
         };
-        for answer in [ask, Message::Failed(Refusal::EnteredWrong)] {
+        for answer in [ask, Message::Failed(Refusal::EnteredWrong(-20970))] {
             let (mut window, _) = LoginWindow::new();
             window.password = "made-up".into();
             window.waiting = true;
@@ -1001,7 +1014,7 @@ mod tests {
         for (why, newer, update) in [
             (away.clone(), true, true),
             (away.clone(), false, false),
-            (Refusal::EnteredWrong, true, false),
+            (Refusal::EnteredWrong(-22406), true, false),
         ] {
             let _ = window.update(Message::Failed(why));
             let go = pressed(&window, newer);

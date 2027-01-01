@@ -6,6 +6,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+pub use crate::device_words::names_apple_tv;
+use crate::device_words::names_iphone;
 use crate::self_update::{Download, Source, web_client};
 pub use sidelight_store::AppVersion;
 
@@ -207,26 +209,14 @@ pub fn release_title(page_name: &str, tag: &str) -> String {
     }
 }
 
-/// The file's name says it's an Apple TV's.
-pub fn names_apple_tv(file_name: &str) -> bool {
-    let lower = file_name.to_lowercase();
-    ["tvos", "appletv", "apple-tv", "apple_tv"]
-        .iter()
-        .any(|tv| lower.contains(tv))
-}
-
 /// A file meant for an Apple TV, going by its name (the download is checked inside after).
 pub fn fits_apple_tv(file_name: &str) -> bool {
     if names_apple_tv(file_name) {
         return true;
     }
     let lower = file_name.to_lowercase();
-    // An app with "TV" in its own name, its iPhone file marked so.
-    let phone = lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .map(|word| word.trim_end_matches(|c: char| c.is_ascii_digit())) // "iOS16"
-        .any(|word| ["ios", "iphone", "ipad", "iphoneos"].contains(&word));
-    !phone && (lower.ends_with(".tipa") || lower.contains("tv"))
+    // An app with "TV" in its own name may have its iPhone file marked so.
+    !names_iphone(file_name) && (lower.ends_with(".tipa") || lower.contains("tv"))
 }
 
 /// The file chosen first in the box: the first that fits the device, else the first.

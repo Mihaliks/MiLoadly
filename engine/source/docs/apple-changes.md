@@ -26,6 +26,7 @@ The sign-in breakages of 2026, and what fixed each:
 | 22 December | -29004 to about half of all newly set-up computers | a refused machine identity is thrown away and another made | machine identity |
 | 25 December | -29004 to about 19 of every 20 | new ones are set up with a serial number; if refused, up to 90 are tried, several at once | machine identity |
 | 26 December | every Apple ID called wrong, -20970 | the request names the app it signs in for | request |
+| 1 January 2027 | -20970 to every address when the sign-in sends serial `C02000000000` | the set-up and sign-in send `C02000010000` | machine identity |
 
 Most were fixed by changing only the anisette server used or the identity presented. A route is that pair, and
 a sign-in that is refused through one route can move on to the next, as long as a working one is already in the list.
@@ -136,11 +137,18 @@ identities on three servers:
 On 26 December new identities were set up in turn with the serial number
 `C02000000000`, as iloader began to send, and without: 43 of 43 accepted with it, 0 of 26 without. So a new identity's
 set-up sends that one value (`SET_UP_SERIAL` in `remote_anisette_v3.rs`). An invented serial could be a real person's Mac,
-but not this one: the fourth character of a 12-character serial is always a letter. The sign-in itself sends `0`, as
-before.
+but not this one: the fourth character of a 12-character serial is always a letter. The sign-in itself sent `0` until
+1 January 2027; both the set-up and the sign-in now send `C02000010000` (below).
 
 Apple can stop taking the value at any time, as everyone sends the same one. Then a set-up Apple refuses is tried again
 without it, and so are identities it refuses at the sign-in, which takes many tries.
+
+**A dropped set-up.** On 29 December another sideloading app's users reported Apple cutting off the set-up request
+(`startMachineProvisioning`) whose user agent is `akd/1.0 CFNetwork/… Darwin/…`, and taking it as `akd/1.0`
+([iloader 1690](https://github.com/nab138/iloader/issues/1690)). It didn't happen from the Mac Sidelight is tested on:
+both were accepted. So a set-up message dropped twice without an answer is sent with `akd/1.0` (`SHORT_USER_AGENT`), and
+if Apple answers that, the identity's `state.plist` says so (`short_line`) and its sign-ins send it too. Nobody else's
+requests change.
 
 `another_identity` (`login.rs`) throws the refused identity away and `new_identity.rs` looks for one Apple accepts:
 
@@ -170,6 +178,15 @@ to set up again (-45061) keeps its file's age, as it is still the accounts' own.
 
 A route's own identity is set up or replaced one at a time (`SET_UP` in `anisette_data.rs`), so a cancelled sign-in still making an identity can't
 replace the one the next sign-in is using.
+
+### A new serial number at sign-in (1 January 2027)
+
+From 1 January 2027 Apple answers the password step's first request with -20970, "Your account information was entered
+incorrectly", for every address when it carries the serial number `C02000000000` that new identities were set up with.
+iLoader 2.4.9 and SideInstaller changed it to `C02000010000`. Sidelight sends that same number, which is still nobody's
+Mac (the fourth character is not a letter), in both the set-up (`SET_UP_SERIAL`) and the sign-in
+(`CURRENT_MAC_SERIAL`, the default `macos_serial` in `3rdparty/omnisette/src/lib.rs`). An identity set up with the old
+number is accepted at sign-in with the new one.
 
 ### Keeping the route that worked
 
@@ -281,8 +298,8 @@ Every sign-in step and developer-service call adds one JSON line to `results.log
 - `server` and `mac`: the route, on `anisette`, `anisette reset` (not the button's), `password step`, `app token` and
   `keep route` lines. `mac` is the identity presented to Apple, not the user's computer.
 - `outcome`: `ok`, `signed in`, `code needed`, `apple <code>` (Apple's error code), `apple <code> (http <status>)`
-  (developer service), `http <status>`, `refused, HTTP 503`, `refused, -20970` (the Mac or the request turned away), `code refused`, `sign-in expired`, `stopped in Sidelight`
-  (cancelled by the user), `anisette server failed`, `not set up` (the server doesn't know the computer, or its set-up's
+  (developer service), `http <status>`, `refused, HTTP 503`, `refused, -20970` (the Mac or the request turned away; after an accepted code, the sign-in), `code refused`, `sign-in expired`, `set-up, apple <code>` (Apple
+  refused to set the computer up), `stopped in Sidelight` (cancelled by the user), `anisette server failed`, `not set up` (the server doesn't know the computer, or its set-up's
   file is gone), `no connection`, `not readable` (an answer, or the settings file, that isn't what it
   should be), `file error, <kind>`, or `error`.
 - `by`: present only when the environment variable `SIDELIGHT_RESULTS_BY` is set, so lines added by a maintainer's

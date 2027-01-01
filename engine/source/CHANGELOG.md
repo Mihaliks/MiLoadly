@@ -2,6 +2,62 @@
 
 Newest first. Most entries link to the document that explains how the change works.
 
+## [Unreleased]
+
+## [1.6.0] - 2026-12-31
+
+### Added
+- **Add an iPhone or iPad with no cable,** on iOS 27 or later. Pick "Add an iPhone or iPad…" from the device menu and
+  type the code it shows into your device, on the same network as your computer. If the device is asleep when you
+  install or refresh, Sidelight waits for it and says so. ([without-the-cable.md](docs/without-the-cable.md))
+
+### Fixed
+- **Refresh from anywhere finds a phone that has moved to another port.** Sidelight tried only the usual ones and gave up.
+- **Install Pairing shows it's sending.** The button greys out until the file has gone, so it can't be sent twice.
+- **Apps from Apple TV sources can be chosen again.** Most sources don't mark which device an app is for, and Sidelight
+  went by the file's name alone, so many Apple TV apps were greyed out as "Only for iPhone and iPad". It now looks at the
+  app's name and ID, the file's address and the source's name too. An app that mentions Apple TV nowhere is still greyed
+  out: download its file and drop it on the window. ([#106](https://github.com/second-light/sidelight/issues/106),
+  [app-updates.md](docs/app-updates.md#which-device-an-app-is-for))
+- **An app for the wrong kind of device is refused straight away.** Sidelight looks inside the file before installing and
+  says who it's for. Before, it was signed first, using up an App ID, and only the device turned it down.
+- **The server lists Apple TV apps from a source too,** marked tvOS. It used to leave them out.
+- **The server can follow an app's iPhone and Apple TV versions at the same time,** even when they share a bundle ID.
+  ([#113](https://github.com/second-light/sidelight/issues/113))
+- **The server no longer mixes up an app's iPhone and Apple TV files.** When a source didn't mark them, one of the two
+  could go missing from the list. Now both are listed if their names tell them apart, and a download made for the other
+  kind of device is refused.
+  ([#114](https://github.com/second-light/sidelight/issues/114))
+- **An iPhone gets the iPhone file of an app with TV in its name.** Sidelight could pick the Apple TV one when it was
+  newer and the source didn't mark it. ([#115](https://github.com/second-light/sidelight/issues/115))
+- **Names like "Pluto.TV" aren't taken for Apple TV apps any more,** and a version a source marks for the Mac or
+  Vision Pro is left out. ([#116](https://github.com/second-light/sidelight/issues/116))
+- **Apple failing during sign-in says so.** When Apple answered a computer's first set-up with a busy page or other
+  words, the sign-in showed "Plist serialization error". It now says Apple's sign-in service failed and to try again in
+  a few minutes.
+- **Every other sign-in failure is in plain words too.** A code Apple gives without an explanation, such as -36607,
+  showed as "Authentication SRP error -36607". It now says Apple can't sign you in right now and to try again later. A
+  wrong password, an Apple ID that needs something done first, and an Anisette server that isn't working properly have
+  sentences of their own as well. ([troubleshooting.md](docs/troubleshooting.md))
+- **A new computer's set-up holds when Apple is busy.** If Apple's service failed for a moment during the set-up,
+  Sidelight could finish it in a way Apple then refused (-29004). It now asks again the same way.
+- **An Anisette server that doesn't answer is passed over sooner**, after 20 seconds instead of a minute.
+- **One sign-in window at a time.** Every "add account" or "sign in again" opened another, so two sign-ins could run at
+  once, each asking for its own code.
+- **A new computer's set-up can get past a dropped connection.** People using other sideloading apps have reported Apple
+  cutting that request off. Sidelight now asks again, then tries with a shorter description of itself.
+- **A damaged app file says so.** A download or copy that had gone wrong showed wording like "I/O error: corrupt deflate
+  stream". Sidelight now says the app file is damaged and to download it again.
+- **Apps with a test bundle or plug-in inside are signed all the way through.** A program inside a `.xctest`, `.bundle`,
+  `.plugin` or `.xpc` folder kept its old signature, so the device could refuse the app.
+- **Windows: a device service that has stopped is said.** With Apple's device service installed but not running, no
+  device was listed and nothing said why. The main page now asks for a restart of the PC, or
+  offers Set up again if the service was removed. ([windows-device-service.md](docs/windows-device-service.md))
+- `sidelight-cli` says what to do when the computer's device service doesn't answer, instead of waiting for ever. A
+  paired Apple TV, and on Windows and Linux a device on Wi-Fi, can still be chosen.
+- An app with a damaged program inside, or a static library where a framework's program should be, no longer closes
+  Sidelight while it's signed.
+
 ## [1.5.0] - 2026-12-27
 
 ### Added

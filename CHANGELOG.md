@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0-beta.7
+
+- Fix Apple ID sign-in after Apple's 1 January 2027 change: the engine now presents the new Mac serial number `C02000010000` when setting up and signing in, so a first sign-in no longer stops with `-20970`.
+- Update the bundled Sidelight engine to 1.6.0: retry interrupted Mac set-ups, hold set-up while Apple is busy, show clear sign-in errors, pass over a silent Anisette server after 20 seconds, and refuse apps built for the wrong device kind before signing.
+- Support macOS 13 Ventura and Intel (x86_64) builds alongside Apple silicon.
+- New app icon in the glossy MiSound style, keeping the download-into-tray mark.
+
 ## 0.5.0-beta.6
 
 - Show device readiness and actionable guidance before install on macOS, Windows and Linux.

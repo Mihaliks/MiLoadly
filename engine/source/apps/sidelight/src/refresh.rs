@@ -323,8 +323,8 @@ impl Refresher {
                 time = time
             )
         };
-        let paired = crate::remote::setup::paired(&phone.udid);
-        let reach = crate::remote::reach::reach_advice(phone, paired, remote_on);
+        let needs_code = crate::remote::setup::needs_code(phone);
+        let reach = crate::remote::reach::reach_advice(phone, needs_code, remote_on);
         self.notice(&app.path, &format!("{state}{reach}"));
     }
 
@@ -409,7 +409,7 @@ impl Refresher {
                     notice(&t!("remote_needs_cable_notice", phone = phone.shown_name()));
                 }
                 if state == PhoneState::NeedsCode && before != Some(PhoneState::NeedsCode) {
-                    notice(&t!("remote_needs_code_notice", phone = phone.shown_name()));
+                    notice(&crate::remote::reach::needs_code_notice(phone));
                 }
                 None
             }
@@ -477,7 +477,15 @@ impl Refresher {
         device: &Device,
         remote: Option<bool>,
     ) -> Result<(), String> {
-        let device = &crate::install::reach_apple_tv(device).await?;
+        let device = &crate::install::reach_once_awake(device, || {
+            // Someone is waiting for it, unlike Auto Refresh's own.
+            if self.who == Holder::RefreshNow {
+                notice(&t!("progress_waking", phone = phone.shown_name()));
+            }
+        })
+        .await?;
+        // Kept awake from here on: locked, a phone on Wi-Fi dozes within seconds, closing every connection.
+        let mut waking = crate::install::Waking::start(Some(device));
         log::info!("Refreshing {:?}", app.path);
         // A retry after a failure starts quietly; its outcome still shows.
         if !self.retry_at.lock().unwrap().contains_key(&app.path) {
@@ -524,8 +532,7 @@ impl Refresher {
         // Any copy signed with an old certificate must be signed again (`Asked::made_new`).
         let owed = identity.new || self.resign_owed(&phone.udid, &app.path).await;
 
-        // A phone on Wi-Fi is kept awake from here on: locked there, it dozes, closing every connection.
-        let _awake = device.kept_awake().await.map_err(|e| e.to_string())?;
+        waking.ready().await?;
         // The version on the device, None if the app isn't there. A Mac always installs again.
         let installed = match app.bundle_id.as_deref() {
             Some(bundle_id) if !device.is_mac => device
@@ -1137,8 +1144,12 @@ mod tests {
     }
 
     /// An app forgotten, replaced or renewed while a pass went through the others was renewed again from the old list.
-    #[tokio::test]
-    async fn an_app_is_renewed_by_the_list_as_it_is_now() {
+    #[test]
+    fn an_app_is_renewed_by_the_list_as_it_is_now() {
+        crate::background::wait(renewed_by_the_list_as_it_is_now);
+    }
+
+    async fn renewed_by_the_list_as_it_is_now() {
         let dir = std::env::temp_dir().join(format!("sidelight-list-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("accounts.json");
@@ -1175,6 +1186,41 @@ mod tests {
         assert!(asked.unwrap_err().contains("new@example.com"));
         assert_eq!(notices, 1);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Every way of renewing an app saves its new end through `set_schedule`: the date shown moves for that app alone,
+    /// for each app of a pass.
+    #[tokio::test]
+    async fn every_app_renewed_shows_its_new_end() {
+        let dir = sidelight_utils::Stage::new("ends").unwrap();
+        let store_path = dir.path().join("accounts.json");
+        let old = Utc::now() - chrono::Duration::days(2);
+        let app = |path: &str| RefreshApp {
+            path: path.into(),
+            scheduled_refresh: old,
+            resign_owed: true,
+            ..Default::default()
+        };
+        let apps = vec![app("One.app"), app("Two.app"), app("Left.app")];
+        let mut store = AccountStore::load_sync(&Some(store_path.clone())).unwrap();
+        store
+            .add_or_update_refresh_device_sync(entry("name@example.com", apps.clone()))
+            .unwrap();
+        let refresher = Refresher {
+            store_path,
+            ..Refresher::new()
+        };
+        let next = Utc::now() + chrono::Duration::days(6);
+        for (app, resigned) in [(&apps[0], false), (&apps[1], true)] {
+            let saved = refresher.set_schedule("LIST-1", app, next, resigned).await;
+            assert_eq!(saved, Ok(()));
+        }
+        let saved = refresher.saved().unwrap();
+        let shown = &saved.get_refresh_device("LIST-1").unwrap().apps;
+        let ends: Vec<_> = shown.iter().map(|a| (runs_out(a), a.resign_owed)).collect();
+        let early = chrono::Duration::days(DAYS_EARLY);
+        let expected = [(next, true), (next, false), (old, true)].map(|(d, o)| (d + early, o));
+        assert_eq!(ends, expected);
     }
 
     /// A phone's apps may be from several Apple IDs: one that Apple blocks, or that must sign in again, mustn't stop

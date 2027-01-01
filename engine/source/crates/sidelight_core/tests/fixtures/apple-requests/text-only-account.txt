@@ -33,7 +33,7 @@ asked for the Apple ID and password
   | 			<key>X-Apple-I-MD-RINFO</key>
   | 			<string>17106176</string>
   | 			<key>X-Apple-I-SRL-NO</key>
-  | 			<string>0</string>
+  | 			<string>C02000010000</string>
   | 			<key>X-Apple-I-TimeZone</key>
   | 			<string>UTC</string>
   | 			<key>X-Apple-Locale</key>
@@ -103,7 +103,7 @@ asked for the Apple ID and password
   | 			<key>X-Apple-I-MD-RINFO</key>
   | 			<string>17106176</string>
   | 			<key>X-Apple-I-SRL-NO</key>
-  | 			<string>0</string>
+  | 			<string>C02000010000</string>
   | 			<key>X-Apple-I-TimeZone</key>
   | 			<string>UTC</string>
   | 			<key>X-Apple-Locale</key>
@@ -151,7 +151,7 @@ asked for the Apple ID and password
   X-Apple-I-Md-Lu: 4D414445555041
   X-Apple-I-Md-M: TWFkZS11cCBtYWNoaW5l
   X-Apple-I-Md-Rinfo: 17106176
-  X-Apple-I-Srl-No: 0
+  X-Apple-I-Srl-No: C02000010000
   X-Apple-I-Timezone: UTC
   X-Apple-Identity-Token: MDAwMDAwLTAwLW1hZGUtdXAtZHNpZDptYWRlLXVwLWlkbXMtdG9rZW4=
   X-Apple-Locale: en_US
@@ -175,7 +175,7 @@ asked for the Apple ID and password
   X-Apple-I-Md-Lu: 4D414445555041
   X-Apple-I-Md-M: TWFkZS11cCBtYWNoaW5l
   X-Apple-I-Md-Rinfo: 17106176
-  X-Apple-I-Srl-No: 0
+  X-Apple-I-Srl-No: C02000010000
   X-Apple-I-Timezone: UTC
   X-Apple-Identity-Token: MDAwMDAwLTAwLW1hZGUtdXAtZHNpZDptYWRlLXVwLWlkbXMtdG9rZW4=
   X-Apple-Locale: en_US
@@ -201,7 +201,7 @@ asked for a code: TwoFactorRequest { method: Sms, trusted_phone_numbers: [Truste
   X-Apple-I-Md-Lu: 4D414445555041
   X-Apple-I-Md-M: TWFkZS11cCBtYWNoaW5l
   X-Apple-I-Md-Rinfo: 17106176
-  X-Apple-I-Srl-No: 0
+  X-Apple-I-Srl-No: C02000010000
   X-Apple-I-Timezone: UTC
   X-Apple-Identity-Token: MDAwMDAwLTAwLW1hZGUtdXAtZHNpZDptYWRlLXVwLWlkbXMtdG9rZW4=
   X-Apple-Locale: en_US
@@ -227,7 +227,7 @@ asked for a code: TwoFactorRequest { method: Sms, trusted_phone_numbers: [Truste
   X-Apple-I-Md-Lu: 4D414445555041
   X-Apple-I-Md-M: TWFkZS11cCBtYWNoaW5l
   X-Apple-I-Md-Rinfo: 17106176
-  X-Apple-I-Srl-No: 0
+  X-Apple-I-Srl-No: C02000010000
   X-Apple-I-Timezone: UTC
   X-Apple-Identity-Token: MDAwMDAwLTAwLW1hZGUtdXAtZHNpZDptYWRlLXVwLWlkbXMtdG9rZW4=
   X-Apple-Locale: en_US
@@ -253,7 +253,7 @@ asked for a code: TwoFactorRequest { method: Sms, trusted_phone_numbers: [Truste
   X-Apple-I-Md-Lu: 4D414445555041
   X-Apple-I-Md-M: TWFkZS11cCBtYWNoaW5l
   X-Apple-I-Md-Rinfo: 17106176
-  X-Apple-I-Srl-No: 0
+  X-Apple-I-Srl-No: C02000010000
   X-Apple-I-Timezone: UTC
   X-Apple-Identity-Token: MDAwMDAwLTAwLW1hZGUtdXAtZHNpZDptYWRlLXVwLWlkbXMtdG9rZW4=
   X-Apple-Locale: en_US
@@ -279,7 +279,7 @@ asked for a code: TwoFactorRequest { method: Sms, trusted_phone_numbers: [Truste
   X-Apple-I-Md-Lu: 4D414445555041
   X-Apple-I-Md-M: TWFkZS11cCBtYWNoaW5l
   X-Apple-I-Md-Rinfo: 17106176
-  X-Apple-I-Srl-No: 0
+  X-Apple-I-Srl-No: C02000010000
   X-Apple-I-Timezone: UTC
   X-Apple-Identity-Token: MDAwMDAwLTAwLW1hZGUtdXAtZHNpZDptYWRlLXVwLWlkbXMtdG9rZW4=
   X-Apple-Locale: en_US
@@ -305,7 +305,7 @@ asked for a code: TwoFactorRequest { method: Sms, trusted_phone_numbers: [Truste
   X-Apple-I-Md-Lu: 4D414445555041
   X-Apple-I-Md-M: TWFkZS11cCBtYWNoaW5l
   X-Apple-I-Md-Rinfo: 17106176
-  X-Apple-I-Srl-No: 0
+  X-Apple-I-Srl-No: C02000010000
   X-Apple-I-Timezone: UTC
   X-Apple-Identity-Token: MDAwMDAwLTAwLW1hZGUtdXAtZHNpZDptYWRlLXVwLWlkbXMtdG9rZW4=
   X-Apple-Locale: en_US
@@ -348,7 +348,7 @@ asked for a code: TwoFactorRequest { method: Sms, trusted_phone_numbers: [Truste
   | 			<key>X-Apple-I-MD-RINFO</key>
   | 			<string>17106176</string>
   | 			<key>X-Apple-I-SRL-NO</key>
-  | 			<string>0</string>
+  | 			<string>C02000010000</string>
   | 			<key>X-Apple-I-TimeZone</key>
   | 			<string>UTC</string>
   | 			<key>X-Apple-Locale</key>
@@ -418,7 +418,7 @@ asked for a code: TwoFactorRequest { method: Sms, trusted_phone_numbers: [Truste
   | 			<key>X-Apple-I-MD-RINFO</key>
   | 			<string>17106176</string>
   | 			<key>X-Apple-I-SRL-NO</key>
-  | 			<string>0</string>
+  | 			<string>C02000010000</string>
   | 			<key>X-Apple-I-TimeZone</key>
   | 			<string>UTC</string>
   | 			<key>X-Apple-Locale</key>
