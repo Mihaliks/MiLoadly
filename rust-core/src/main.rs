@@ -14,6 +14,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tempfile::NamedTempFile;
+mod mi;
 const DAY: f64 = 86400.;
 const AGENT_LABEL: &str = "ru.mihaliks.miloadly.agent";
 type Dict = BTreeMap<String, V>;
@@ -750,7 +751,13 @@ fn signature(m: &fs::Metadata) -> V {
     }
 }
 fn scan(c: &Config) -> Result<Dict> {
-    let apps = configured_apps_dir(c, &c.load()?);
+    let state = c.load()?;
+    let mut best = scan_local(c, &state)?;
+    mi::merge(&state, &mut best);
+    Ok(best)
+}
+fn scan_local(c: &Config, state: &V) -> Result<Dict> {
+    let apps = configured_apps_dir(c, state);
     if let Err(e) = validate_apps_dir(c, &apps) {
         c.log(&format!("Watched folder unavailable: {e}"));
         return Ok(Dict::new());
@@ -884,6 +891,9 @@ fn decision(i: &V) -> String {
     )
 }
 fn library(c: &Config, i: &V) -> Result<PathBuf> {
+    if i["mi_app"].is_string() {
+        return mi::retained(c, i);
+    }
     let sha = txt(&i["sha256"]);
     if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
         bail!("Invalid IPA digest")
@@ -1400,7 +1410,7 @@ fn preflight(limits: &V, device: &V, online: bool, verified: bool, login: bool, 
 }
 
 fn sync(c: &Config, s: &mut V, scope: Option<&str>, renew: bool) -> Result<V> {
-    sync_impl(c, s, scope, renew, false)
+    sync_impl(c, s, scope, renew, false, &mut mi::Inbox::default())
 }
 
 // Expiring-only renewal never installs pending updates or changes the global renewal policy.
@@ -1410,6 +1420,7 @@ fn sync_impl(
     scope: Option<&str>,
     renew: bool,
     soon_only: bool,
+    inbox: &mut mi::Inbox,
 ) -> Result<V> {
     let t = now();
     let watched = if soon_only { Dict::new() } else { scan(c)? };
@@ -1467,6 +1478,25 @@ fn sync_impl(
                     || (target.is_empty() && devices.len() == 1));
             let rec = s["devices"][id]["apps"][bid].clone();
             let found = find_install(bid, &rec, &m);
+            let remote = inbox.take(s, id, i);
+            if i["mi_app"].is_string() {
+                // A download is never an approval for a first install. Remote requests are
+                // scoped to a verified installed copy, current product, version and digest.
+                if !approved && found.is_none() {
+                    continue;
+                }
+                if let Some((_, ver)) = &found {
+                    if matches_version(ver, txt(&i["version"]), txt(&i["build"])) {
+                        inbox.completed(remote);
+                        if rec.is_null() && !approved {
+                            if let Some((found_id, _)) = &found {
+                                let _ = adopt(c, s, id, bid, i, found_id, t);
+                            }
+                        }
+                        continue;
+                    }
+                }
+            }
             if rec.is_null() {
                 if let Some((found_id, ver)) = &found {
                     if matches_version(ver, txt(&i["version"]), txt(&i["build"])) {
@@ -1493,7 +1523,7 @@ fn sync_impl(
                 && rec["ipa_sha256"] == i["sha256"]
                 && rec["version"] == i["version"]
                 && rec["build"] == i["build"];
-            if found.is_some() && same {
+            if found.is_some() && same && !i["mi_app"].is_string() {
                 if txt(&s["pending"][bid]["key"]) == key && !exact {
                     remove(&mut s["pending"], bid);
                     remove(&mut s["dismissed"], bid)
@@ -1507,7 +1537,12 @@ fn sync_impl(
             };
             pending(s, bid, i, reason, t);
             pending_names.push(format!("{} {}", txt(&i["name"]), txt(&i["version"])));
-            let auto = flag(&s["auto_update"], false) && found.is_some();
+            let auto = found.is_some()
+                && (remote.is_some()
+                    || (flag(&s["auto_update"], false)
+                        && (!i["mi_app"].is_string()
+                            || (s["mi_id"]["error"] == ""
+                                && (0.0..90.).contains(&(t - num(&s["mi_checked"])))))));
             if !approved && !auto {
                 if txt(&s["dismissed"][bid]) != key && !flag(&s["pending"][bid]["asked"], false) {
                     s["pending"][bid]["asked"] = json!(true);
@@ -1525,6 +1560,7 @@ fn sync_impl(
             }
             // No installation solely on an old/unscoped approval when multiple devices are connected.
             if install(c, s, id, i, t, false, found.as_ref().map(|x| x.0.as_str()))? {
+                inbox.completed(remote);
                 installs.push(format!("{name}:{} {}", txt(&i["name"]), txt(&i["version"])));
                 skip_renew.insert(bid.clone());
             }
@@ -1716,7 +1752,7 @@ fn status(c: &Config, s: &V, watched: &Dict, live: &[V]) -> V {
         apps.push(json!({"bundle_id":bid,"name":i["name"],"version":i["version"],"build":i["build"],"path":i["path"],"file":Path::new(txt(&i["path"])).file_name().unwrap_or_default().to_string_lossy(),"icon":ipa_icon(c,txt(&i["path"])),"status":st,"installed":installed,"pending":pend[bid]}));
     }
     apps.sort_by_key(|a| txt(&a["name"]).to_lowercase());
-    json!({"accounts":accounts,"selected_account":selected,"login_needed":accounts.is_empty(),"auto_renew":flag(&s["auto_renew"],true),"auto_update":flag(&s["auto_update"],false),"agent_running":agent_running(c),"gui_app_installed":true,"apps_dir":configured_apps_dir(c,s),"settings":settings_json(c,s),"limits":limits,"apps":apps,"pending":pend,"devices":devices})
+    json!({"mi_id":s["mi_id"],"accounts":accounts,"selected_account":selected,"login_needed":accounts.is_empty(),"auto_renew":flag(&s["auto_renew"],true),"auto_update":flag(&s["auto_update"],false),"agent_running":agent_running(c),"gui_app_installed":true,"apps_dir":configured_apps_dir(c,s),"settings":settings_json(c,s),"limits":limits,"apps":apps,"pending":pend,"devices":devices})
 }
 fn agent_running(c: &Config) -> bool {
     let p = c.state.join("agent.lock");
@@ -1823,14 +1859,31 @@ fn choose(w: &Dict, key: &str) -> Option<(String, V)> {
     }
     None
 }
-fn agent(c: &Config, once: bool) -> Result<i32> {
-    if once {
+fn agent_pass(c: &Config, once: bool) -> Result<V> {
+    let mut inbox = mi::refresh(c, once).unwrap_or_else(|_| {
+        c.log("Mi ID sync unavailable");
+        mi::Inbox::default()
+    });
+    let result = {
         let _l = c.lock()?;
         if c.state.join("update-requested").is_file() {
             bail!("MiLoadly is updating; retry when finished")
         }
         let mut s = c.load()?;
-        println!("{}", sync(c, &mut s, None, false)?);
+        let result = sync_impl(c, &mut s, None, false, false, &mut inbox)?;
+        if s["mi_session"].is_null() || s["mi_id"]["error"] == "" {
+            mi::prune(c, &mut s)?;
+        }
+        result
+    };
+    if inbox.acknowledge(c).is_err() {
+        c.log("Mi ID acknowledgement deferred")
+    }
+    Ok(result)
+}
+fn agent(c: &Config, once: bool) -> Result<i32> {
+    if once {
+        println!("{}", agent_pass(c, true)?);
         return Ok(0);
     }
     let f = OpenOptions::new()
@@ -1846,15 +1899,7 @@ fn agent(c: &Config, once: bool) -> Result<i32> {
         if c.state.join("update-requested").is_file() {
             return Ok(0);
         }
-        let result = (|| -> Result<()> {
-            let _l = c.lock()?;
-            if c.state.join("update-requested").is_file() {
-                return Ok(());
-            }
-            let mut s = c.load()?;
-            sync(c, &mut s, None, false)?;
-            Ok(())
-        })();
+        let result = agent_pass(c, false);
         if let Err(e) = result {
             c.log(&format!("Background error: {e:#}"))
         }
@@ -2027,7 +2072,7 @@ fn run_cli() -> Result<i32> {
     }
     if cmd == "--help" || cmd == "-h" {
         println!(
-            "miloadly [status --json --refresh | settings --json [--language system|ru|en|de|es|fr] [--renew-mode adaptive|daily|before_3_days|before_1_day] [--renew-hour 0..23|none] [--apps-dir PATH|--reset-apps-dir] | limits --json | add FILES... | install/approve APP [--device UDID] | pending | dismiss APP | renew [APP] | renew-soon --device UDID | auto-renew on/off | auto-update on/off | switch EMAIL | login [-u EMAIL] | logout | setup | agent [--once] | run | apps ]"
+            "miloadly [mi-login (JSON stdin) | mi-logout | status --json --refresh | settings --json [--language system|ru|en|de|es|fr] [--renew-mode adaptive|daily|before_3_days|before_1_day] [--renew-hour 0..23|none] [--apps-dir PATH|--reset-apps-dir] | limits --json | add FILES... | install/approve APP [--device UDID] | pending | dismiss APP | renew [APP] | renew-soon --device UDID | auto-renew on/off | auto-update on/off | switch EMAIL | login [-u EMAIL] | logout | setup | agent [--once] | run | apps ]"
         );
         return Ok(0);
     }
@@ -2102,6 +2147,8 @@ fn run_cli() -> Result<i32> {
     }
     let mut s = c.load()?;
     match cmd {
+        "mi-login" => mi::login(&c, &mut s)?,
+        "mi-logout" => mi::logout(&c, &mut s)?,
         "settings" => {
             println!("{}", patch_settings(&c, &mut s, &a[1..])?);
         }
@@ -2244,7 +2291,14 @@ fn run_cli() -> Result<i32> {
             if a.len() != 3 || a[1] != "--device" || a[2].is_empty() {
                 bail!("Specify renew-soon --device UDID")
             }
-            let result = sync_impl(&c, &mut s, Some(&a[2]), true, true)?;
+            let result = sync_impl(
+                &c,
+                &mut s,
+                Some(&a[2]),
+                true,
+                true,
+                &mut mi::Inbox::default(),
+            )?;
             if arr(&result["refreshed"]).is_empty() {
                 bail!("No matching original IPA could be renewed")
             }
@@ -2292,7 +2346,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn config() -> (tempfile::TempDir, Config) {
+    pub(super) fn config() -> (tempfile::TempDir, Config) {
         let home = tempfile::tempdir().unwrap();
         let p = home.path().to_path_buf();
         let c = Config {

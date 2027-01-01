@@ -60,6 +60,29 @@ impl Runtime {
         serde_json::from_str(&text).map_err(|e| format!("Invalid backend status: {e}"))
     }
 
+    /// Sends the Mi ID credentials only through stdin as JSON, never argv/env/logs.
+    pub fn mi_login(&self, login: &str, password: &str) -> Result<(), String> {
+        #[derive(serde::Serialize)]
+        struct Credentials<'a> {
+            login: &'a str,
+            password: &'a str,
+        }
+        let mut input = serde_json::to_vec(&Credentials { login, password })
+            .map_err(|_| "Could not encode Mi ID login".to_owned())?;
+        input.push(b'\n');
+        let result = output_with_stdin(&self.cli, &words(&["mi-login"]), &input)
+            .and_then(check_output)
+            .map_err(short_error)?;
+        let _ = result;
+        Ok(())
+    }
+
+    pub fn mi_logout(&self) -> Result<(), String> {
+        self.command(&words(&["mi-logout"]))
+            .map(|_| ())
+            .map_err(short_error)
+    }
+
     pub fn check_update(&self) -> Result<Option<Release>, String> {
         if !self.can_update() {
             return Ok(None);
@@ -117,6 +140,46 @@ fn output(program: &Path, args: &[OsString]) -> Result<Output, String> {
             program.file_name().unwrap_or_default().to_string_lossy()
         )
     })
+}
+
+fn output_with_stdin(program: &Path, args: &[OsString], input: &[u8]) -> Result<Output, String> {
+    use std::io::Write;
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().map_err(|e| {
+        format!(
+            "Could not run {}: {e}",
+            program.file_name().unwrap_or_default().to_string_lossy()
+        )
+    })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(input);
+    }
+    let result = child.wait_with_output().map_err(|e| {
+        format!(
+            "Could not run {}: {e}",
+            program.file_name().unwrap_or_default().to_string_lossy()
+        )
+    })?;
+    Ok(result)
+}
+
+fn short_error(message: String) -> String {
+    let line = message
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("Mi ID request failed");
+    line.chars().take(180).collect()
 }
 
 fn check_output(result: Output) -> Result<String, String> {

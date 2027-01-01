@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0-beta.8
+
+- Optional Mi ID sign-in preloads verified iPhone updates for MiSound, MiDay and MiVoice. Unused managed versions are cleaned up while renewal originals and your own files stay intact.
+- Request an update from a paired iPhone or enable automatic installation for existing apps. The first install still needs approval.
+- macOS can check again from the top bar, keep a deferred offer visible and update MiLoadly automatically when enabled.
+
 ## 0.5.0-beta.7
 
 - Fix Apple ID sign-in after Apple's 1 January 2027 change: the engine now presents the new Mac serial number `C02000010000` when setting up and signing in, so a first sign-in no longer stops with `-20970`.

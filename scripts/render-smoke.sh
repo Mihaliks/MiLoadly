@@ -13,5 +13,5 @@ cat > "$bundle/Info.plist" <<'PLIST'
 <plist version="1.0"><dict><key>CFBundleExecutable</key><string>render</string><key>CFBundleIdentifier</key><string>ru.mihaliks.miloadly.synthetic-render</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleDevelopmentRegion</key><string>ru</string><key>CFBundleLocalizations</key><array><string>ru</string><string>en</string><string>de</string><string>es</string><string>fr</string></array></dict></plist>
 PLIST
 swiftc -parse-as-library -O -swift-version 5 -framework AppKit -framework SwiftUI \
-  gui/Models.swift gui/Client.swift gui/Views.swift gui/SettingsPanel.swift gui/SmokeRender.swift -o "$bundle/MacOS/render"
+  gui/Models.swift gui/Client.swift gui/Views.swift gui/SettingsPanel.swift gui/ReleaseWatcher.swift gui/SmokeRender.swift -o "$bundle/MacOS/render"
 "$bundle/MacOS/render" "$@"

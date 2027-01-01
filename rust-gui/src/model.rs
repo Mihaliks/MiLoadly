@@ -1,5 +1,6 @@
 //! The public, read-only JSON contract of `miloadly status --json`.
 use serde::Deserialize;
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
@@ -15,6 +16,49 @@ pub struct Status {
     pub limits: Option<Limits>,
     pub apps: Vec<WatchedApp>,
     pub devices: Vec<Device>,
+    pub mi_id: Option<MiId>,
+}
+
+/// Optional Mi ID session state. Missing or null means signed-out public mode.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct MiId {
+    #[serde(deserialize_with = "null_or_default")]
+    pub login: String,
+    pub error: Option<String>,
+    #[serde(deserialize_with = "null_or_default")]
+    pub targets: HashMap<String, String>,
+}
+fn null_or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+impl MiId {
+    pub fn signed_in(&self) -> bool {
+        !self.login.trim().is_empty()
+    }
+    pub fn error_text(&self) -> Option<&str> {
+        self.error
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
+    /// Only registered ten-hex-digit codes are shown, and only while signed in.
+    pub fn target(&self, udid: &str) -> Option<&str> {
+        if !self.signed_in() {
+            return None;
+        }
+        self.targets
+            .get(udid)
+            .map(String::as_str)
+            .filter(|code| valid_target_code(code))
+    }
+}
+pub fn valid_target_code(code: &str) -> bool {
+    code.len() == 10 && code.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// Configuration returned by the Rust backend. Optional in legacy status responses.
@@ -249,6 +293,38 @@ mod tests {
                 .unwrap();
         assert_eq!(old.devices[0].verified, None);
         assert!(old.apps.is_empty());
+        assert!(old.mi_id.is_none());
+        let mi = s.mi_id.unwrap();
+        assert!(mi.signed_in());
+        assert_eq!(mi.target("device-1"), Some("ABCDEF1234"));
+        assert_eq!(mi.target("device-2"), None);
+    }
+    #[test]
+    fn mi_id_is_optional_and_target_codes_are_validated() {
+        let mut status: Status = serde_json::from_str(
+            r#"{"mi_id":{"login":"","targets":{"phone":"ABCDEF1234"}}}"#,
+        )
+        .unwrap();
+        let mi = status.mi_id.take().unwrap();
+        assert!(!mi.signed_in());
+        assert_eq!(mi.target("phone"), None);
+        let signed: MiId = serde_json::from_str(
+            r#"{"login":"demo","error":"short","targets":{"a":"ABCDEF1234","b":"ABCDEF123","c":"ABCDEF1234F","d":"ZZZZZZZZZZ","e":"abcdef1234"}}"#,
+        )
+        .unwrap();
+        assert_eq!(signed.error_text(), Some("short"));
+        assert_eq!(signed.target("a"), Some("ABCDEF1234"));
+        assert_eq!(signed.target("b"), None);
+        assert_eq!(signed.target("c"), None);
+        assert_eq!(signed.target("d"), None);
+        assert_eq!(signed.target("e"), Some("abcdef1234"));
+        let empty: Status = serde_json::from_str(r#"{"mi_id":null}"#).unwrap();
+        assert!(empty.mi_id.is_none());
+        let nulls: MiId =
+            serde_json::from_str(r#"{"login":null,"error":null,"targets":null}"#).unwrap();
+        assert!(!nulls.signed_in());
+        assert!(nulls.targets.is_empty());
+        assert_eq!(nulls.error_text(), None);
     }
     #[test]
     fn settings_contract_and_legacy_absence() {

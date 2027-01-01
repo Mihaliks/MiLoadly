@@ -158,7 +158,18 @@ pub fn tr(lang: Lang, english: &'static str, russian: &'static str) -> &'static 
                 "Language, renewal, IPA folder" => ["Sprache, Verlängerung, IPA-Ordner", "Idioma, renovación, carpeta IPA", "Langue, renouvellement, dossier IPA"],
                 "↻  Refresh" => ["↻ Aktualisieren", "↻ Actualizar", "↻ Actualiser"],
                 "Renew the signatures of installed apps automatically when the device is reachable. The background agent must be running; Apple’s signing limits still apply." => ["Signaturen installierter Apps automatisch verlängern, wenn das Gerät erreichbar ist. Der Hintergrunddienst muss laufen; Apples Limits gelten weiterhin.", "Renueva automáticamente las firmas de apps instaladas cuando el dispositivo esté disponible. El agente debe estar activo; se mantienen los límites de Apple.", "Renouvelle automatiquement les signatures des apps installées si l’appareil est disponible. L’agent doit être actif ; les limites Apple restent applicables."],
-                "When a newer IPA is added to the watched folder or imported with Add IPA, it replaces the previous queued version of that app and may be installed automatically onto reachable devices where it is already installed. New apps still require approval." => ["Wenn eine neuere IPA im überwachten Ordner erscheint oder importiert wird, ersetzt sie die bisherige Version in der Warteschlange und kann automatisch auf erreichbaren Geräten mit dieser App installiert werden. Neue Apps erfordern eine Bestätigung.", "Cuando aparece o se importa una IPA más reciente, sustituye la versión anterior en cola y puede instalarse automáticamente en dispositivos disponibles que ya tengan la app. Las nuevas apps requieren confirmación.", "Lorsqu’un IPA plus récent apparaît ou est importé, il remplace la version précédente dans la file et peut s’installer automatiquement sur les appareils disponibles où l’app est déjà présente. Les nouvelles apps nécessitent une confirmation."],
+                "Auto-update means auto-installation: when a newer IPA is added to the watched folder or imported with Add IPA, it replaces the previous queued version of that app and may be installed automatically onto reachable devices where it is already installed. New apps still require approval." => ["Auto-Update bedeutet automatische Installation: Wenn eine neuere IPA im überwachten Ordner erscheint oder über „IPA hinzufügen“ importiert wird, ersetzt sie die bisherige Version in der Warteschlange und kann automatisch auf erreichbaren Geräten mit dieser App installiert werden. Neue Apps erfordern eine Bestätigung.", "La actualización automática significa instalación automática: cuando aparece o se importa una IPA más reciente, sustituye la versión anterior en cola y puede instalarse automáticamente en dispositivos disponibles que ya tengan la app. Las nuevas apps requieren confirmación.", "La mise à jour automatique correspond à l’installation automatique : lorsqu’un IPA plus récent apparaît ou est importé, il remplace la version précédente dans la file et peut s’installer automatiquement sur les appareils disponibles où l’app est déjà présente. Les nouvelles apps nécessitent une confirmation."],
+                "Mi ID" => ["Mi ID", "Mi ID", "Mi ID"],
+                "Signed in" => ["Angemeldet", "Sesión iniciada", "Connecté"],
+                "Not signed in" => ["Nicht angemeldet", "Sin iniciar sesión", "Non connecté"],
+                "Login" => ["Login", "Usuario", "Identifiant"],
+                "Password" => ["Passwort", "Contraseña", "Mot de passe"],
+                "Sign in" => ["Anmelden", "Iniciar sesión", "Se connecter"],
+                "Signing in…" => ["Anmeldung…", "Iniciando sesión…", "Connexion…"],
+                "Signing in enables IPA autoloading. MiLoadly also works without signing in." => ["Die Anmeldung aktiviert das automatische Laden von IPAs. MiLoadly funktioniert auch ohne Anmeldung.", "Iniciar sesión activa la carga automática de IPA. MiLoadly también funciona sin iniciar sesión.", "La connexion active le chargement automatique des IPA. MiLoadly fonctionne aussi sans connexion."],
+                "Auto-update means auto-installing new versions of already installed apps. New apps still require approval." => ["Auto-Update bedeutet automatische Installation neuer Versionen bereits installierter Apps. Neue Apps erfordern weiterhin eine Bestätigung.", "La actualización automática significa instalación automática de nuevas versiones de apps ya instaladas. Las apps nuevas siguen requiriendo confirmación.", "La mise à jour automatique correspond à l’installation automatique des nouvelles versions des apps déjà installées. Les nouvelles apps nécessitent toujours une confirmation."],
+                "Codes next to phone names confirm manual iOS requests." => ["Codes neben Telefonnamen bestätigen manuelle iOS-Anfragen.", "Los códigos junto a los nombres de los teléfonos confirman solicitudes manuales de iOS.", "Les codes à côté des noms de téléphone confirment les demandes iOS manuelles."],
+                "Confirmation code for manual iOS requests" => ["Bestätigungscode für manuelle iOS-Anfragen", "Código de confirmación para solicitudes manuales de iOS", "Code de confirmation pour les demandes iOS manuelles"],
                 "Preparing update…" => ["Update wird vorbereitet…", "Preparando actualización…", "Préparation de la mise à jour…"],
                 "Last refresh" => ["Letzte Aktualisierung", "Última actualización", "Dernière actualisation"],
                 "Sign in to see limits" => ["Anmelden, um Limits zu sehen", "Inicia sesión para ver límites", "Connectez-vous pour voir les limites"],
@@ -292,6 +303,19 @@ mod tests {
             assert_ne!(tr(lang, "Certificates", "Сертификаты"), "Certificates");
             let explanation = "Signing credentials issued to your Apple team. They are used to sign apps; revoking a certificate can invalidate apps signed with it. This is separate from phones and bundle IDs.";
             assert_ne!(tr(lang, explanation, ""), explanation);
+            for key in [
+                "Signed in",
+                "Not signed in",
+                "Password",
+                "Sign in",
+                "Signing in…",
+                "Signing in enables IPA autoloading. MiLoadly also works without signing in.",
+                "Auto-update means auto-installing new versions of already installed apps. New apps still require approval.",
+                "Codes next to phone names confirm manual iOS requests.",
+                "Confirmation code for manual iOS requests",
+            ] {
+                assert_ne!(tr(lang, key, ""), key);
+            }
         }
         assert_eq!(tr(Lang::Ru, "Certificates", "Сертификаты"), "Сертификаты");
         assert_eq!(Lang::from_code("ja-JP"), Lang::En);

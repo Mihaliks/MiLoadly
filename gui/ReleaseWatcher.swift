@@ -26,8 +26,18 @@ private struct ReleaseInfo: Decodable, Identifiable {
     @Published fileprivate var offer: ReleaseInfo?
     @Published fileprivate var failure = false
     @Published fileprivate var downloading = false
-    private var checked = false
-    private let current = Bundle.main.object(forInfoDictionaryKey: "MiLoadlyReleaseVersion") as? String ?? "0.5.0-beta.7"
+    @Published fileprivate var prompt: ReleaseInfo?
+    @Published var checking = false
+    @Published var feedback: String?
+    var available: Bool { offer != nil }
+    var version: String? { offer?.version }
+    var working: Bool { checking || downloading }
+    func showOffer() {
+        if let offer { prompt = offer } else { check(manual: true) }
+    }
+    private var lastCheck = Date.distantPast
+    private var attempted: String?
+    private let current = Bundle.main.object(forInfoDictionaryKey: "MiLoadlyReleaseVersion") as? String ?? "0.5.0-beta.8"
     private var helper: URL? { Bundle.main.resourceURL?.appendingPathComponent("backend/miloadly-updater") }
 
     private nonisolated static func run(helper: URL, args: [String]) throws -> Data {
@@ -43,13 +53,36 @@ private struct ReleaseInfo: Decodable, Identifiable {
         guard process.terminationStatus == 0 else { throw CocoaError(.fileReadUnknown) }
         return data
     }
-    func check() {
-        guard !checked, let helper, FileManager.default.isExecutableFile(atPath: helper.path) else { return }
-        checked = true
+    func check(manual: Bool = false) {
+        guard !working, manual || Date().timeIntervalSince(lastCheck) >= 900,
+              let helper, FileManager.default.isExecutableFile(atPath: helper.path) else { return }
+        lastCheck = Date()
+        checking = true
+        feedback = nil
         let current = current
         Task { [weak self] in
             let result = await Task.detached(priority: .utility) { try? Self.run(helper: helper, args: ["check", "--current", current]) }.value
-            if let result, let parsed = try? JSONDecoder().decode(ReleaseInfo?.self, from: result) { self?.offer = parsed }
+            guard let self else { return }
+            self.checking = false
+            guard let result else {
+                if manual { self.feedback = tr("Не удалось проверить обновления") }
+                return
+            }
+            do {
+                let latest = try JSONDecoder().decode(ReleaseInfo?.self, from: result)
+                let changed = self.offer?.version != latest?.version
+                self.offer = latest
+                guard let latest else {
+                    if manual { self.feedback = tr("Установлена последняя версия") }
+                    return
+                }
+                if !manual && UserDefaults.standard.bool(forKey: "autoUpdateMiLoadly") && self.attempted != latest.version {
+                    self.attempted = latest.version
+                    self.install(latest)
+                } else if !latest.required && (manual || changed) { self.prompt = latest }
+            } catch {
+                if manual { self.feedback = tr("Не удалось проверить обновления") }
+            }
         }
     }
     fileprivate func install(_ release: ReleaseInfo) {
@@ -114,8 +147,14 @@ struct ReleaseAwareView<Content: View>: View {
                 RequiredUpdateView(release: release, watcher: watcher)
             } else {
                 content
+                    .environmentObject(watcher)
                     .onAppear { watcher.check() }
-                    .alert(item: $watcher.offer) { release in
+                    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in watcher.check() }
+                    .onReceive(Timer.publish(every: 900, on: .main, in: .common).autoconnect()) { _ in watcher.check() }
+                    .alert(Text("MiLoadly"), isPresented: Binding(get: { watcher.feedback != nil }, set: { if !$0 { watcher.feedback = nil } })) {
+                        Button(tr("OK")) { watcher.feedback = nil }
+                    } message: { Text(verbatim: watcher.feedback ?? "") }
+                    .alert(item: $watcher.prompt) { release in
                         Alert(title: Text(tr("Доступно обновление")),
                               message: Text(verbatim: release.summary),
                               primaryButton: .default(Text(tr("Обновить"))) { watcher.install(release) },

@@ -140,6 +140,7 @@ private struct AppIconView: View {
 }
 
 struct ContentView: View {
+    @EnvironmentObject private var releases: ReleaseWatcher
     @EnvironmentObject var client: MiLoadlyClient
     @State private var showLimitDetails = false
     @State private var showSettings = false
@@ -164,6 +165,16 @@ struct ContentView: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Text("MiLoadly").font(.system(size: 18, weight: .semibold)).tracking(-0.5)
+                Button { releases.showOffer() } label: {
+                    if releases.working { ProgressView().controlSize(.small) }
+                    else { Image(systemName: releases.available ? "arrow.down.circle.fill" : "arrow.down.circle")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(releases.available ? Color.accentColor : Color.secondary) }
+                }
+                .buttonStyle(.plain)
+                .disabled(client.busy || releases.working)
+                .help(releases.version.map { "MiLoadly " + $0 } ?? tr("Проверить обновления MiLoadly"))
+                .accessibilityLabel(tr("Проверить обновления MiLoadly"))
                 if client.busy { ProgressView().controlSize(.small) }
                 Spacer()
                 Toggle(tr("Автопродление"), isOn: autoRenew)
@@ -174,7 +185,7 @@ struct ContentView: View {
                     Toggle(tr("Обновление"), isOn: autoUpdate)
                         .toggleStyle(.switch).controlSize(.small)
                         .disabled(client.status == nil || client.busy)
-                    ExplanationBadge(title: "Автоматическое обновление", explanation: "Если в папке IPA появится более новая версия или ты импортируешь её кнопкой «Добавить IPA», MiLoadly заменит уже установленную версию на доступном iPhone автоматически. Новые приложения всегда требуют подтверждения.")
+                    ExplanationBadge(title: "Автоматическое обновление", explanation: "Автообновление — это автоустановка: если в папке IPA появится более новая версия или ты импортируешь её кнопкой «Добавить IPA», MiLoadly сам установит новую версию уже установленного приложения на доступном iPhone. Новые приложения всегда требуют подтверждения.")
                 }
                 Button { client.load(refreshLimits: true) } label: {
                     Image(systemName: "arrow.clockwise")
@@ -450,9 +461,10 @@ struct ContentView: View {
                         Picker(tr("Устройство"), selection: $client.selectedDevice) {
                             Text(tr("Выбери iPhone")).tag(String?.none)
                             ForEach(status.devices) { device in
-                                Text(device.name + (device.online ? "" : " (" + tr("не на связи") + ")")).tag(Optional(device.udid))
+                                let code = status.mi_id?.target(for: device.udid).map { " · \($0)" } ?? ""
+                                Text(device.name + code + (device.online ? "" : " (" + tr("не на связи") + ")")).tag(Optional(device.udid))
                             }
-                        }.pickerStyle(.menu).labelsHidden().frame(maxWidth: 170).disabled(client.busy)
+                        }.pickerStyle(.menu).labelsHidden().frame(maxWidth: 190).disabled(client.busy)
                     }
                     Spacer()
                     Button {
@@ -603,7 +615,18 @@ struct ContentView: View {
                         .font(.system(size: 13, weight: .medium)).foregroundStyle(device.online ? Color.accentColor : Color.secondary)
                 }.frame(width: 30, height: 30)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(device.name).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
+                    HStack(spacing: 5) {
+                        Text(device.name).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
+                        if let code = client.status?.mi_id?.target(for: device.udid) {
+                            Text(code)
+                                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 5).padding(.vertical, 2)
+                                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+                                .help(tr("Код подтверждения для ручных запросов iOS"))
+                                .textSelection(.enabled)
+                        }
+                    }
                     if !device.online { Text(tr("Не на связи")).font(.system(size: 10.5)).foregroundStyle(.secondary) }
                     else if device.verified == false { Text(tr("Последние известные данные")).font(.system(size: 10.5)).foregroundStyle(.orange).lineLimit(1) }
                     else {

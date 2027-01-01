@@ -22,7 +22,7 @@ struct SmokeRender {
             preview = AnyView(ExplanationContent(title: "Сертификаты", explanation: certificateExplanation))
         } else if isSettings, let settings = status.settings { preview = AnyView(SettingsPanel(settings: settings, close: {})) }
         else { preview = AnyView(ContentView()) }
-        let content = preview.environmentObject(client)
+        let content = preview.environmentObject(client).environmentObject(ReleaseWatcher())
             .environment(\.locale, Locale(identifier: lang))
             .environment(\.colorScheme, args[5] == "dark" ? .dark : .light)
         let view = NSHostingView(rootView: content)

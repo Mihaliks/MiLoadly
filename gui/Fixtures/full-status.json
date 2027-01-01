@@ -163,5 +163,12 @@
     "apps_dir": "/Users/demo/MiLoadly/Apps",
     "default_apps_dir": "/Users/demo/MiLoadly/Apps",
     "renew_hour": null
+  },
+  "mi_id": {
+    "login": "demo",
+    "error": "",
+    "targets": {
+      "device-1": "ABCDEF1234"
+    }
   }
 }

@@ -154,6 +154,28 @@ struct MiLoadlySettings: Codable, Equatable {
     let default_apps_dir: String
 }
 
+struct MiLoadlyMiID: Codable, Equatable {
+    let login: String?
+    let error: String?
+    let targets: [String: String]?
+
+    var signedIn: Bool {
+        !(login ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func target(for udid: String) -> String? {
+        guard signedIn, let code = targets?[udid], miLoadlyValidTargetCode(code) else { return nil }
+        return code
+    }
+}
+
+func miLoadlyValidTargetCode(_ code: String) -> Bool {
+    guard code.count == 10, !code.isEmpty else { return false }
+    return code.unicodeScalars.allSatisfy { scalar in
+        (scalar.value >= 48 && scalar.value <= 57) || (scalar.value >= 65 && scalar.value <= 70) || (scalar.value >= 97 && scalar.value <= 102)
+    }
+}
+
 struct MiLoadlyStatus: Codable, Equatable {
     let accounts: [MiLoadlyAccount]
     let selected_account: String?
@@ -167,4 +189,5 @@ struct MiLoadlyStatus: Codable, Equatable {
     let limits: MiLoadlyLimits?
     let apps: [MiLoadlyWatchedApp]
     let devices: [MiLoadlyDevice]
+    let mi_id: MiLoadlyMiID?
 }

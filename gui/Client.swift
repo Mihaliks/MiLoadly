@@ -24,6 +24,8 @@ private let miloadlySearchPaths = [
 final class MiLoadlyClient: ObservableObject {
     @Published private(set) var status: MiLoadlyStatus?
     @Published private(set) var busy = false
+    @Published private(set) var miWorking = false
+    @Published private(set) var miError: String?
     @Published private(set) var message: String?
     @Published var selected: Set<String> = []
     @Published var selectedDevice: String?
@@ -42,7 +44,7 @@ final class MiLoadlyClient: ObservableObject {
         if let previewStatus { applyStatus(previewStatus) }
     }
 
-    private nonisolated static func runProcess(_ args: [String]) throws -> (Int32, String) {
+    private nonisolated static func runProcess(_ args: [String], stdin: Data? = nil) throws -> (Int32, String) {
         let fm = FileManager.default
         let tmp = fm.temporaryDirectory.appendingPathComponent("miloadly-gui-\(UUID().uuidString)")
         try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
@@ -66,7 +68,17 @@ final class MiLoadlyClient: ObservableObject {
         p.environment = env
         p.standardOutput = outHandle
         p.standardError = errHandle
-        try p.run()
+        if let stdin {
+            // Secret input (Mi ID password) goes only through the child's stdin.
+            let pipe = Pipe()
+            p.standardInput = pipe
+            try p.run()
+            defer { try? pipe.fileHandleForWriting.close() }
+            try? pipe.fileHandleForWriting.write(contentsOf: stdin)
+        } else {
+            p.standardInput = FileHandle.nullDevice
+            try p.run()
+        }
         p.waitUntilExit()
         let out = (try? String(contentsOf: outURL, encoding: .utf8)) ?? ""
         let err = (try? String(contentsOf: errURL, encoding: .utf8)) ?? ""
@@ -74,10 +86,10 @@ final class MiLoadlyClient: ObservableObject {
         return (p.terminationStatus, out + err)
     }
 
-    private func cli(_ args: [String]) async throws -> (Int32, String) {
+    private func cli(_ args: [String], stdin: Data? = nil) async throws -> (Int32, String) {
         try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
-                do { cont.resume(returning: try Self.runProcess(args)) }
+                do { cont.resume(returning: try Self.runProcess(args, stdin: stdin)) }
                 catch { cont.resume(throwing: error) }
             }
         }
@@ -119,6 +131,7 @@ final class MiLoadlyClient: ObservableObject {
             if next != selected { selected = next }
         }
         if message == "MiLoadly недоступен" { message = nil }
+        if let mi = decoded.mi_id, mi.signedIn, (mi.error ?? "").isEmpty { miError = nil }
     }
 
     func refresh() {
@@ -191,6 +204,64 @@ final class MiLoadlyClient: ObservableObject {
     func switchAccount(_ email: String) {
         guard status?.selected_account != email else { return }
         perform(["switch", email])
+    }
+
+    private func summarizeMiIDFailure(_ output: String) -> String {
+        let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let line = text.split(separator: "\n").map(String.init).first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) {
+            return String(line.trimmingCharacters(in: .whitespacesAndNewlines).prefix(160))
+        }
+        return tr("Не удалось войти в Mi ID")
+    }
+
+    func miLogin(login: String, password: String) {
+        guard !busy else { return }
+        let name = login.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !password.isEmpty else { return }
+        var body = (try? JSONSerialization.data(withJSONObject: ["login": name, "password": password], options: [])) ?? Data()
+        body.append(0x0A)
+        busy = true
+        miWorking = true
+        miError = nil
+        message = nil
+        generation += 1
+        Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.miWorking = false
+                self.busy = false
+            }
+            do {
+                let (code, out) = try await self.cli(["mi-login"], stdin: body)
+                if code != 0 { self.miError = self.summarizeMiIDFailure(out) }
+            } catch {
+                self.miError = tr("Не удалось войти в Mi ID")
+            }
+            await self.reloadStatus()
+        }
+    }
+
+    func miLogout() {
+        guard !busy else { return }
+        busy = true
+        miWorking = true
+        miError = nil
+        message = nil
+        generation += 1
+        Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.miWorking = false
+                self.busy = false
+            }
+            do {
+                let (code, out) = try await self.cli(["mi-logout"])
+                if code != 0 { self.miError = self.summarizeMiIDFailure(out) }
+            } catch {
+                self.miError = tr("Не удалось выйти из Mi ID")
+            }
+            await self.reloadStatus()
+        }
     }
 
     func setAutoRenew(_ on: Bool) {

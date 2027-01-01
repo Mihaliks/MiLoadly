@@ -103,6 +103,8 @@ pub struct MiLoadly {
     update_error: Option<String>,
     install_confirm: bool,
     logout_confirm: bool,
+    mi_login: String,
+    mi_password: String,
     icons: HashMap<String, Option<TextureHandle>>,
     pending_drop: Vec<PathBuf>,
 }
@@ -186,6 +188,8 @@ impl MiLoadly {
             update_error: None,
             install_confirm: false,
             logout_confirm: false,
+            mi_login: String::new(),
+            mi_password: String::new(),
             icons: HashMap::new(),
             pending_drop: Vec::new(),
         };
@@ -391,6 +395,40 @@ impl MiLoadly {
         let ctx = ctx.clone();
         thread::spawn(move || {
             let _ = tx.send(Event::Login(backend::launch_login(&runtime)));
+            ctx.request_repaint();
+        });
+    }
+
+    fn mi_login(&mut self, ctx: &egui::Context, login: String, password: String) {
+        if !self.idle() || login.trim().is_empty() || password.is_empty() {
+            return;
+        }
+        self.busy = Some(self.t("Signing in…", "Вход…").into());
+        self.message = None;
+        let runtime = self.runtime.clone();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let result = runtime.mi_login(&login, &password).map(|_| String::new());
+            let status = runtime.status(false);
+            let _ = tx.send(Event::Action { result, status });
+            ctx.request_repaint();
+        });
+    }
+
+    fn mi_logout(&mut self, ctx: &egui::Context) {
+        if !self.idle() {
+            return;
+        }
+        self.busy = Some(self.t("Signing out…", "Выход…").into());
+        self.message = None;
+        let runtime = self.runtime.clone();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let result = runtime.mi_logout().map(|_| String::new());
+            let status = runtime.status(false);
+            let _ = tx.send(Event::Action { result, status });
             ctx.request_repaint();
         });
     }
@@ -603,7 +641,7 @@ impl MiLoadly {
                     self.action(ui.ctx(), backend::words(&["auto-update", if update { "on" } else { "off" }]), self.t("Saving settings…", "Сохраняю настройки…").into());
                 }
             });
-            info(ui, "update-help", self.t("Auto-update", "Автообновление"), self.t("When a newer IPA is added to the watched folder or imported with Add IPA, it replaces the previous queued version of that app and may be installed automatically onto reachable devices where it is already installed. New apps still require approval.", "Когда в папке появится более новая версия IPA или она будет импортирована через «+ Добавить IPA», она заменит прежнюю версию в очереди и может автоматически установиться на доступные устройства, где приложение уже установлено. Новые приложения требуют подтверждения."), p);
+            info(ui, "update-help", self.t("Auto-update", "Автообновление"), self.t("Auto-update means auto-installation: when a newer IPA is added to the watched folder or imported with Add IPA, it replaces the previous queued version of that app and may be installed automatically onto reachable devices where it is already installed. New apps still require approval.", "Автообновление — это автоустановка: когда в папке появится более новая версия IPA или она будет импортирована через «+ Добавить IPA», она заменит прежнюю версию в очереди и может автоматически установиться на доступные устройства, где приложение уже установлено. Новые приложения требуют подтверждения."), p);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.updating { ui.spinner(); ui.label(RichText::new(self.t("Preparing update…", "Загрузка обновления…")).size(12.0).color(p.soft)); }
                 else if let Some(label) = &self.busy { ui.spinner(); ui.label(RichText::new(label).size(12.0).color(p.soft)); }
@@ -807,6 +845,7 @@ impl MiLoadly {
 
     fn queue(&mut self, ui: &mut egui::Ui, status: &Status) {
         let p = self.p();
+        let ru = self.ru;
         ui.horizontal(|ui| {
             section(ui, self.t("IPA library", "Библиотека IPA"), p);
             ui.label(
@@ -925,27 +964,18 @@ impl MiLoadly {
                     .selected_device
                     .as_ref()
                     .and_then(|id| status.devices.iter().find(|d| d.udid == *id))
-                    .map(|d| d.name.as_str())
-                    .unwrap_or(self.t("Choose iPhone or iPad", "Выбери iPhone или iPad"));
+                    .map(|d| device_label(d, status, ru))
+                    .unwrap_or_else(|| self.t("Choose iPhone or iPad", "Выбери iPhone или iPad").to_owned());
                 ui.add_enabled_ui(self.idle(), |ui| {
                     egui::ComboBox::from_id_salt("target-device")
                         .selected_text(label)
-                        .width(180.0)
+                        .width(200.0)
                         .show_ui(ui, |ui| {
                             for d in &status.devices {
-                                let text = format!(
-                                    "{}{}",
-                                    d.name,
-                                    if d.online {
-                                        ""
-                                    } else {
-                                        tr(self.ru, " (offline)", " (не на связи)")
-                                    }
-                                );
                                 ui.selectable_value(
                                     &mut self.selected_device,
                                     Some(d.udid.clone()),
-                                    text,
+                                    device_label(d, status, ru),
                                 );
                             }
                         });
@@ -1210,12 +1240,32 @@ impl MiLoadly {
 
     fn device_card(&mut self, ui: &mut egui::Ui, device: &Device) {
         let p = self.p();
+        let target_code = self
+            .status
+            .as_ref()
+            .and_then(|status| status.mi_id.as_ref())
+            .and_then(|mi_id| mi_id.target(&device.udid))
+            .map(str::to_owned);
         card(p).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.5;
-                    ui.label(RichText::new(&device.name).strong().size(13.5));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&device.name).strong().size(13.5));
+                        if let Some(code) = &target_code {
+                            ui.label(
+                                RichText::new(code)
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(p.soft),
+                            )
+                            .on_hover_text(self.t(
+                                "Confirmation code for manual iOS requests",
+                                "Код подтверждения для ручных запросов iOS",
+                            ));
+                        }
+                    });
                     let subtitle = [
                         device.model.as_deref().unwrap_or(""),
                         device.system.as_deref().unwrap_or(""),
@@ -1457,6 +1507,16 @@ impl MiLoadly {
         let p = self.p();
         let settings = self.settings.clone();
         let enabled = self.idle() && self.status.is_some();
+        let mi_id = self.status.as_ref().and_then(|s| s.mi_id.clone());
+        let mi_signed_in = mi_id.as_ref().is_some_and(|m| m.signed_in());
+        let mi_error = mi_id
+            .as_ref()
+            .and_then(|m| m.error_text())
+            .map(str::to_owned);
+        let mut mi_login = self.mi_login.clone();
+        let mut mi_password = self.mi_password.clone();
+        let mut mi_submit: Option<(String, String)> = None;
+        let mut mi_logout = false;
         let mut language = settings.language.clone();
         let mut mode = settings.renew_mode.clone();
         let mut hour = settings.renew_hour;
@@ -1474,6 +1534,86 @@ impl MiLoadly {
             });
             ui.separator();
             ui.add_enabled_ui(enabled, |ui| {
+                ui.label(RichText::new(self.t("Mi ID", "Mi ID")).strong());
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if mi_signed_in {
+                            pill(
+                                ui,
+                                self.t("Signed in", "Вход выполнен"),
+                                p.good,
+                                p.muted,
+                            );
+                        } else {
+                            pill(
+                                ui,
+                                self.t("Not signed in", "Вход не выполнен"),
+                                p.soft,
+                                p.muted,
+                            );
+                        }
+                    });
+                });
+                if mi_signed_in {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(mi_id.as_ref().map(|m| m.login.clone()).unwrap_or_default())
+                                .strong(),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            mi_logout = ui
+                                .add_enabled(self.idle(), Button::new(self.t("Sign out", "Выйти")))
+                                .clicked();
+                        });
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut mi_login)
+                                .hint_text(self.t("Login", "Логин"))
+                                .desired_width(120.0),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut mi_password)
+                                .password(true)
+                                .hint_text(self.t("Password", "Пароль"))
+                                .desired_width(120.0),
+                        );
+                        let can_submit = !mi_login.trim().is_empty() && !mi_password.is_empty();
+                        if ui
+                            .add_enabled(can_submit, primary(self.t("Sign in", "Войти"), p))
+                            .clicked()
+                        {
+                            mi_submit = Some((mi_login.trim().to_owned(), mi_password.clone()));
+                        }
+                    });
+                }
+                if let Some(error) = &mi_error {
+                    ui.label(
+                        RichText::new(format!("Mi ID: {}", backend_text(self.ru, error)))
+                            .size(11.5)
+                            .color(p.bad),
+                    );
+                }
+                ui.label(
+                    RichText::new(self.t(
+                        "Signing in enables IPA autoloading. MiLoadly also works without signing in.",
+                        "Вход включает автозагрузку IPA. Без входа MiLoadly тоже работает.",
+                    ))
+                    .size(11.5)
+                    .color(p.soft),
+                );
+                if mi_signed_in {
+                    ui.label(
+                        RichText::new(self.t(
+                            "Codes next to phone names confirm manual iOS requests.",
+                            "Коды рядом с именами телефонов подтверждают ручные запросы iOS.",
+                        ))
+                        .size(11.5)
+                        .color(p.soft),
+                    );
+                }
+                ui.separator();
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(self.t("Language", "Язык")).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1529,6 +1669,14 @@ impl MiLoadly {
                     reset = ui.add_enabled(!settings.default_apps_dir.is_empty() && settings.apps_dir != settings.default_apps_dir, Button::new(self.t("Reset to default", "Сбросить"))).clicked();
                 });
                 ui.label(RichText::new(self.t("Existing IPA files stay in the old folder. Only the watched folder changes.", "Существующие IPA останутся в прежней папке. Изменится только отслеживаемая папка.")).size(11.5).color(p.soft));
+                ui.label(
+                    RichText::new(self.t(
+                        "Auto-update means auto-installing new versions of already installed apps. New apps still require approval.",
+                        "Автообновление означает автоустановку новых версий уже установленных приложений. Новые приложения требуют подтверждения.",
+                    ))
+                    .size(11.5)
+                    .color(p.soft),
+                );
             });
             if let Some((error, true)) = &self.message {
                 ui.label(RichText::new(error).size(11.5).color(p.bad));
@@ -1538,8 +1686,22 @@ impl MiLoadly {
                 close |= ui.button(self.t("Done", "Готово")).clicked();
             });
         });
+        if let Some((login, password)) = mi_submit {
+            self.mi_login = login.clone();
+            self.mi_password.clear();
+            self.mi_login(ctx, login, password);
+        } else {
+            self.mi_login = mi_login;
+            self.mi_password = mi_password;
+            if mi_logout {
+                self.mi_login.clear();
+                self.mi_password.clear();
+                self.mi_logout(ctx);
+            }
+        }
         if close || response.should_close() {
             self.settings_modal = false;
+            self.mi_password.clear();
         }
         if language != settings.language {
             self.ru = Lang::preferred(&language);
@@ -1872,6 +2034,22 @@ impl eframe::App for MiLoadly {
         }
         self.render(ctx);
     }
+}
+
+fn device_label(device: &Device, status: &Status, ru: Lang) -> String {
+    let mut text = device.name.clone();
+    if let Some(code) = status
+        .mi_id
+        .as_ref()
+        .and_then(|mi_id| mi_id.target(&device.udid))
+    {
+        text.push_str(" · ");
+        text.push_str(code);
+    }
+    if !device.online {
+        text.push_str(tr(ru, " (offline)", " (не на связи)"));
+    }
+    text
 }
 
 fn language_name(value: &str, ru: Lang) -> &'static str {
@@ -2240,6 +2418,30 @@ mod tests {
         assert!(!gui.update_modal);
         assert!(gui.mandatory_update().is_none());
         assert!(gui.update_offer.is_some());
+    }
+    #[test]
+    fn device_labels_show_registered_target_codes_only_when_signed_in() {
+        let status = full();
+        assert_eq!(
+            device_label(&status.devices[0], &status, Lang::En),
+            "Demo iPhone · ABCDEF1234"
+        );
+        assert_eq!(
+            device_label(&status.devices[1], &status, Lang::En),
+            "Another iPad (offline)"
+        );
+        let mut signed_out = status.clone();
+        signed_out.mi_id.as_mut().unwrap().login.clear();
+        assert_eq!(
+            device_label(&signed_out.devices[0], &signed_out, Lang::En),
+            "Demo iPhone"
+        );
+        let mut without_targets = status.clone();
+        without_targets.mi_id.as_mut().unwrap().targets.clear();
+        assert_eq!(
+            device_label(&without_targets.devices[0], &without_targets, Lang::En),
+            "Demo iPhone"
+        );
     }
     #[test]
     fn fresh_status_removes_deleted_queue_entries_and_keeps_user_choice() {
