@@ -75,7 +75,7 @@ Choose your platform on [GitHub Releases](https://github.com/Mihaliks/MiLoadly/r
 
 | Platform | Package | Device connection |
 | --- | --- | --- |
-| macOS 14+ (Apple silicon / Intel) | `.zip` → `MiLoadly.app` | USB or paired Wi-Fi |
+| macOS 13+ Ventura or newer (Apple silicon / Intel) | `.zip` → `MiLoadly.app` | USB or paired Wi-Fi |
 | Windows x64 | portable `.zip` | Apple's supported device driver / pairing service |
 | Linux x64 | portable `.tar.gz` | running `usbmuxd` service and device permissions |
 
