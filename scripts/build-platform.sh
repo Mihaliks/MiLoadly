@@ -21,7 +21,12 @@ stage="$(mktemp -d "${TMPDIR:-/tmp}/miloadly-package.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 # All target outputs remain isolated from the working tree. GitHub Windows path translation is handled by git-bash.
 target_posix="${MILOADLY_TARGET_DIR:-$stage/target}"
-if [[ "$os" == windows ]]; then export CARGO_TARGET_DIR="$(cygpath -w "$target_posix")"; else export CARGO_TARGET_DIR="$target_posix"; fi
+if [[ "$os" == windows ]]; then
+  target_posix="$(cygpath -u "$target_posix")"
+  export CARGO_TARGET_DIR="$(cygpath -w "$target_posix")"
+else
+  export CARGO_TARGET_DIR="$target_posix"
+fi
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 if ! command -v "$PYTHON_BIN" >/dev/null; then PYTHON_BIN=python; fi
 export CARGO_PROFILE_RELEASE_DEBUG=false CARGO_INCREMENTAL=0
