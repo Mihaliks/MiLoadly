@@ -450,9 +450,9 @@ fn commit(c: &Config, s: &mut V, batch: Batch) -> Result<Inbox> {
     }
     replace_files(s, files);
     s["mi_checked"] = json!(now());
-    s["mi_waiting"] = json!(!batch.requests.is_empty());
     s["mi_id"]["error"] = json!(batch.error);
     if batch.targets.is_object() {
+        s["mi_waiting"] = json!(!batch.requests.is_empty());
         s["mi_id"]["targets"] = batch.targets;
     }
     c.save(s)?;
@@ -586,6 +586,28 @@ mod tests {
         assert!(s["mi_files"] == json!({}));
     }
     #[test]
+    fn unavailable_poll_preserves_pairing_and_wait_without_replaying_ticket() {
+        let (_home, c) = crate::tests::config();
+        let mut s = session(&c);
+        commit(&c, &mut s, batch(&c, "1.2.3")).unwrap();
+        let targets = s["mi_id"]["targets"].clone();
+        let failed = Batch {
+            error: "Запросы iPhone недоступны",
+            ..Default::default()
+        };
+        assert!(commit(&c, &mut s, failed).unwrap().requests.is_empty());
+        let mut s = c.load().unwrap();
+        assert_eq!(s["mi_id"]["targets"], targets);
+        assert_eq!(s["mi_waiting"], true);
+        let empty = Batch {
+            targets,
+            ..Default::default()
+        };
+        commit(&c, &mut s, empty).unwrap();
+        assert_eq!(s["mi_waiting"], false);
+    }
+
+    #[test]
     fn only_exact_request_matches() {
         let (_home, c) = crate::tests::config();
         let mut s = session(&c);
@@ -682,6 +704,27 @@ exit 0
         pass(&mut s, &mut inbox);
         assert_eq!(count(), 0);
         assert!(inbox.done.is_empty());
+        // A local approval allows an install, but it does not prove its success.
+        let mut first = s.clone();
+        let mut first_inbox = Inbox {
+            session: inbox.session.clone(),
+            requests: inbox.requests.clone(),
+            ..Default::default()
+        };
+        let item = first["mi_files"]["misound"].clone();
+        approve(&mut first, bid, &item, &Some("A".into()), now());
+        mark("attempted");
+        pass(&mut first, &mut first_inbox);
+        pass(&mut first, &mut first_inbox);
+        assert_eq!(count(), 1);
+        assert!(first_inbox.done.is_empty());
+        assert_eq!(
+            first["devices"]["A"]["apps"][bid]["last_error"],
+            "Ждём подтверждения от iPhone"
+        );
+        fs::remove_file(c.home.join("attempted")).unwrap();
+        fs::remove_file(c.home.join("count")).unwrap();
+        c.save(&s).unwrap();
         fs::remove_file(c.home.join("missing")).unwrap();
         // An older automatic attempt cannot postpone a new iPhone request.
         s["devices"]["A"]["apps"][bid] = json!({"last_result":"error","retry_after":now()+290.});

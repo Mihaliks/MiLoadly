@@ -1454,7 +1454,7 @@ fn install(
             return Ok(false);
         }
     };
-    if !renew && i["mi_app"].is_string() && found_id.is_some() {
+    if !renew && i["mi_app"].is_string() {
         // Only a live device receipt can finish a phone request. A disappearing
         // Wi-Fi device is rechecked before a retry, including after a restart.
         let ids = [bid, signed.as_str(), found_id.unwrap_or_default()]
@@ -1697,7 +1697,9 @@ fn sync_impl(
                 && txt(&rec["last_result"]) == "error"
                 && !new_request
                 && !new_release
-                && !approved
+                && (!approved
+                    || (i["mi_app"].is_string()
+                        && num(&a["approved_at"]) <= num(&rec["last_attempt"])))
             {
                 continue;
             }
